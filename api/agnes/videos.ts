@@ -122,13 +122,24 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
+      let outboundBody = rawBody;
+      try {
+        const parsedPayload = JSON.parse(rawBody) as Record<string, unknown>;
+        if (parsedPayload?.mode === 'keyframe' && 'aspect_ratio' in parsedPayload) {
+          delete parsedPayload.aspect_ratio;
+          outboundBody = JSON.stringify(parsedPayload);
+        }
+      } catch {
+        // Forward raw body unchanged so upstream returns its validation error
+      }
+
       const upstream = await fetch(`${AGNES_ORIGIN}/v1/videos`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: rawBody,
+        body: outboundBody,
       });
       const text = await upstream.text();
       res.statusCode = upstream.status;

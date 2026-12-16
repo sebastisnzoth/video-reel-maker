@@ -40,11 +40,11 @@ describe('agnesVideo (Image-to-Video)', () => {
       prompt: 'Slow cinematic zoom',
       seconds: '6',
       size: '1080P',
-      aspect_ratio: '9:16',
       n: 1,
       first_frame: 'https://example.com/start.jpg',
       last_frame: 'https://example.com/end.jpg',
     });
+    expect(payload).not.toHaveProperty('aspect_ratio');
     expect(payload).not.toHaveProperty('images');
   });
 
@@ -61,6 +61,7 @@ describe('agnesVideo (Image-to-Video)', () => {
 
     expect(payload.size).toBe('720P');
     expect(payload.seconds).toBe('12');
+    expect(payload.aspect_ratio).toBe('1:1');
     expect(payload.images).toEqual(['https://example.com/product.png']);
     expect(payload).not.toHaveProperty('first_frame');
     expect(String(payload.prompt)).toContain('<Picture 1>');

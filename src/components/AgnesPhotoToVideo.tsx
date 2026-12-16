@@ -585,14 +585,26 @@ export function AgnesPhotoToVideo({
               <select
                 aria-label="Relación de aspecto"
                 value={aspectRatio}
+                disabled={mode === 'keyframe'}
+                title={
+                  mode === 'keyframe'
+                    ? 'En modo Keyframe el video sigue automáticamente la proporción de la foto inicial'
+                    : undefined
+                }
                 onChange={(e) => setAspectRatio(e.target.value as AgnesAspectRatio)}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-fuchsia-500"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-2 text-xs text-white outline-none focus:border-fuchsia-500 disabled:cursor-not-allowed disabled:opacity-55"
               >
-                <option value="9:16">9:16 Vertical</option>
-                <option value="1:1">1:1 Cuadrado</option>
-                <option value="16:9">16:9 Horizontal</option>
-                <option value="3:4">3:4 Retrato</option>
-                <option value="4:3">4:3 Clásico</option>
+                {mode === 'keyframe' ? (
+                  <option value={aspectRatio}>Auto (foto)</option>
+                ) : (
+                  <>
+                    <option value="9:16">9:16 Vertical</option>
+                    <option value="1:1">1:1 Cuadrado</option>
+                    <option value="16:9">16:9 Horizontal</option>
+                    <option value="3:4">3:4 Retrato</option>
+                    <option value="4:3">4:3 Clásico</option>
+                  </>
+                )}
               </select>
             </div>
           </div>
@@ -632,6 +644,12 @@ export function AgnesPhotoToVideo({
               </select>
             </div>
           </div>
+
+          {mode === 'keyframe' && (
+            <p className="text-[10px] leading-relaxed text-zinc-500">
+              En modo <strong className="text-zinc-300">Keyframe</strong> el video conserva automáticamente la proporción de la foto inicial. Para elegir <strong className="text-zinc-300">9:16 / 1:1 / 16:9</strong>, cambia a <strong className="text-zinc-300">Referencia visual</strong>.
+            </p>
+          )}
 
           {errorMsg && (
             <div

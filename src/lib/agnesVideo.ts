@@ -255,7 +255,6 @@ export function buildAgnesVideoPayload(input: PhotoToVideoInput): Record<string,
     mode: input.mode,
     seconds: String(secondsInt),
     size: effectiveSize,
-    aspect_ratio: input.aspectRatio,
     n: 1,
   };
 
@@ -264,11 +263,13 @@ export function buildAgnesVideoPayload(input: PhotoToVideoInput): Record<string,
   }
 
   if (input.mode === 'keyframe') {
+    // Agnes Video 2.5 rejects aspect_ratio in keyframe mode; output follows first_frame ratio.
     basePayload.first_frame = firstFrame;
     if (lastFrame) {
       basePayload.last_frame = lastFrame;
     }
   } else {
+    basePayload.aspect_ratio = input.aspectRatio;
     const images = [firstFrame, ...(lastFrame ? [lastFrame] : [])];
     basePayload.images = images;
     if (!prompt.includes('<Picture 1>')) {
