@@ -9,6 +9,14 @@ import {
   readJsonBody,
   sendJson,
 } from './_lib/neon';
+import {
+  buildObjectKey,
+  createPresignedGetUrl,
+  createPresignedPutUrl,
+  getS3ConfigSummary,
+  isS3Configured,
+  putObjectToS3,
+} from './_lib/s3';
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -23,13 +31,20 @@ const ALLOWED_MIME_TYPES = new Set([
   'video/webm',
 ]);
 
-const MAX_DECODED_BYTES = 3 * 1024 * 1024; // 3 MB decoded -> stays comfortably under Vercel 4.5 MB cap
+const MAX_DECODED_BYTES = 3 * 1024 * 1024; // 3 MB server-proxied body (Vercel Hobby 4.5 MB cap)
+const MAX_PRESIGN_BYTES = 25 * 1024 * 1024; // 25 MB direct browser -> S3 PUT
 
 interface MediaUploadBody {
   name?: string;
   mimeType?: string;
   dataUrl?: string;
   isPublic?: boolean;
+}
+
+interface PresignBody {
+  name?: string;
+  mimeType?: string;
+  size?: number;
 }
 
 function parseDataUrl(raw: string): { mimeType: string; base64: string } | null {
@@ -43,23 +58,55 @@ function sanitizeName(name: string): string {
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!isNeonConfigured()) {
-    sendJson(res, 503, { error: { message: 'Neon Postgres no está configurado.' } });
-    return;
-  }
-
   const parsedUrl = new URL(req.url || '/api/media', 'http://localhost');
+  const action = parsedUrl.searchParams.get('action') || '';
 
   try {
-    const sql = await ensureSchema();
-
     if (req.method === 'GET') {
+      if (action === 'status') {
+        const s3 = getS3ConfigSummary();
+        sendJson(res, 200, {
+          s3Configured: s3.configured,
+          bucket: s3.bucket,
+          s3Host: s3.host,
+          neonConfigured: isNeonConfigured(),
+        });
+        return;
+      }
+
+      if (action === 'sign') {
+        if (!isS3Configured()) {
+          sendJson(res, 503, { error: { message: 'Almacenamiento S3 no configurado.' } });
+          return;
+        }
+        const session = getSessionFromRequest(req);
+        if (!session) {
+          sendJson(res, 401, { error: { message: 'Inicia sesión para firmar enlaces de tus archivos.' } });
+          return;
+        }
+        const key = parsedUrl.searchParams.get('key')?.trim() ?? '';
+        const expectedPrefix = `uploads/${session.sub}/`;
+        if (!key.startsWith(expectedPrefix) || key.includes('..')) {
+          sendJson(res, 403, { error: { message: 'No tienes acceso a este objeto.' } });
+          return;
+        }
+        const url = await createPresignedGetUrl(key, 3600);
+        sendJson(res, 200, { key, url, expiresIn: 3600 });
+        return;
+      }
+
+      // Legacy / fallback Neon Postgres binary fetch (?id=<uuid>)
+      if (!isNeonConfigured()) {
+        sendJson(res, 503, { error: { message: 'Neon Postgres no está configurado.' } });
+        return;
+      }
       const id = parsedUrl.searchParams.get('id')?.trim() ?? '';
       if (!id || !isUuid(id)) {
         sendJson(res, 400, { error: { message: 'ID de medio inválido.' } });
         return;
       }
 
+      const sql = await ensureSchema();
       const rows = (await sql`
         select id, user_id, file_name, mime_type, byte_size, is_public, expires_at,
                encode(data, 'base64') as data_base64
@@ -114,12 +161,58 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     if (req.method === 'POST') {
-      const session = getSessionFromRequest(req);
-      if (!session) {
-        sendJson(res, 401, { error: { message: 'Inicia sesión para guardar medios en Neon Postgres.' } });
+      if (!isS3Configured() && !isNeonConfigured()) {
+        sendJson(res, 503, { error: { message: 'Ni S3 ni Neon Postgres están configurados.' } });
         return;
       }
 
+      const session = getSessionFromRequest(req);
+      if (!session) {
+        sendJson(res, 401, { error: { message: 'Inicia sesión para guardar medios en la nube.' } });
+        return;
+      }
+
+      // Direct browser -> S3 presigned upload URL (supports files up to 25 MB)
+      if (action === 'presign') {
+        if (!isS3Configured()) {
+          sendJson(res, 503, { error: { message: 'Almacenamiento S3 no configurado.' } });
+          return;
+        }
+
+        const body = await readJsonBody<PresignBody>(req);
+        const mimeType = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : '';
+        if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+          sendJson(res, 400, { error: { message: 'Tipo de archivo no permitido.' } });
+          return;
+        }
+        const size = Number(body.size) || 0;
+        if (size <= 0 || size > MAX_PRESIGN_BYTES) {
+          sendJson(res, 413, {
+            error: { message: 'El archivo debe pesar entre 1 byte y 25 MB.' },
+          });
+          return;
+        }
+
+        const fileName = sanitizeName(typeof body.name === 'string' ? body.name : 'media');
+        const key = buildObjectKey(session.sub, fileName);
+        const uploadUrl = await createPresignedPutUrl(key, mimeType, 300);
+        const viewUrl = await createPresignedGetUrl(key, 3600);
+        const s3Summary = getS3ConfigSummary();
+
+        sendJson(res, 200, {
+          provider: 's3',
+          key,
+          bucket: s3Summary.bucket,
+          name: fileName,
+          uploadUrl,
+          viewUrl,
+          storagePath: `s3://${s3Summary.bucket}/${key}`,
+          expiresIn: 3600,
+        });
+        return;
+      }
+
+      // Server-side upload: prefers S3 PutObjectCommand when configured, else Neon media_assets
       const body = await readJsonBody<MediaUploadBody>(req);
       const parsed = typeof body.dataUrl === 'string' ? parseDataUrl(body.dataUrl) : null;
       if (!parsed) {
@@ -141,12 +234,32 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const bytes = Buffer.from(parsed.base64, 'base64');
       if (bytes.length === 0 || bytes.length > MAX_DECODED_BYTES) {
         sendJson(res, 413, {
-          error: { message: 'El archivo comprimido supera el límite de 3 MB para Neon Postgres.' },
+          error: { message: 'El archivo comprimido supera el límite de 3 MB para subida vía proxy.' },
         });
         return;
       }
 
       const fileName = sanitizeName(typeof body.name === 'string' ? body.name : 'media');
+
+      if (isS3Configured()) {
+        const key = buildObjectKey(session.sub, fileName);
+        const stored = await putObjectToS3(key, bytes, mimeType);
+        const url = await createPresignedGetUrl(stored.key, 3600);
+        sendJson(res, 201, {
+          id: stored.key,
+          key: stored.key,
+          bucket: stored.bucket,
+          name: fileName,
+          url,
+          storagePath: `s3://${stored.bucket}/${stored.key}`,
+          byteSize: bytes.length,
+          isPublicUrl: /^https?:\/\//i.test(url),
+          provider: 's3',
+        });
+        return;
+      }
+
+      const sql = await ensureSchema();
       const isPublic = Boolean(body.isPublic);
       const expiresAt = isPublic ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() : null;
 
@@ -175,6 +288,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         storagePath: `neon://media_assets/${id}`,
         byteSize: bytes.length,
         isPublicUrl: /^https?:\/\//i.test(url) && isPublic,
+        provider: 'neon',
       });
       return;
     }
@@ -188,7 +302,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
     sendJson(res, 500, {
       error: {
-        message: err instanceof Error ? err.message : 'Error al procesar el archivo en Neon Postgres.',
+        message: err instanceof Error ? err.message : 'Error al procesar el archivo.',
       },
     });
   }

@@ -128,7 +128,7 @@ export function LeftPanel({
         onNotify(
           'success',
           userId
-            ? `"${uploaded.name}" guardado en Neon Postgres y aplicado a la escena.`
+            ? `"${uploaded.name}" guardado en la nube y aplicado a la escena.`
             : `"${uploaded.name}" aplicado a la escena (modo local).`,
         );
       }

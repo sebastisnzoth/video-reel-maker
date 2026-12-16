@@ -22,7 +22,7 @@ Estudio web de producción para crear, editar y exportar **reels verticales (9:1
 - **Full-stack con Neon Serverless Postgres (`@neondatabase/serverless`)**:
   - Autenticación propia en `/api/auth` con hash `scrypt` (sal aleatoria) y cookies firmadas `HttpOnly` + `SameSite=Lax`.
   - Proyectos persistidos en `public.reel_projects` vía `/api/projects` con aislamiento estricto por `user_id`.
-  - Guardado ligero de imágenes/medios (`<= 3 MB`) en `public.media_assets` servidos en `/api/media?id=...`.
+  - Guardado de medios: **Object Storage compatible con S3** (`api/_lib/s3.ts`, `forcePathStyle: true`, bucket `assets` por defecto, URLs prefirmadas PUT/GET de 1 hora que evitan el límite de 4.5 MB de Vercel) con respaldo automático en `public.media_assets` de Neon (`<= 3 MB`) o Data URI local.
   - Historial de exportaciones en `public.reel_exports`.
   - Esquema idempotente auto-inicializado en la primera petición (también disponible en `db/neon/0001_initial_schema.sql`).
   - **Modo invitado/local automático**: si aún no conectaste `DATABASE_URL` o no iniciaste sesión, la app funciona al 100% usando `localStorage`, y permite migrar los reels locales a tu cuenta con un clic.
@@ -33,9 +33,10 @@ Estudio web de producción para crear, editar y exportar **reels verticales (9:1
 ```text
 api/
 ├── _lib/neon.ts     # Cliente Neon Serverless, migración idempotente, scrypt + cookies HMAC
+├── _lib/s3.ts       # Cliente S3 compatible (forcePathStyle: true) y URLs prefirmadas PUT/GET
 ├── auth.ts          # GET sesión, POST ?action=signup|login|logout
 ├── projects.ts      # CRUD de reel_projects, migración batch y registro en reel_exports
-├── media.ts         # Subida y servicio binario desde media_assets
+├── media.ts         # Presign/PUT/GET S3 + respaldo binario en Neon media_assets
 └── agnes/videos.ts  # Proxy Agnes Video 2.5 + Agnes Image (?action=host-image)
 db/neon/
 └── 0001_initial_schema.sql
@@ -67,7 +68,7 @@ npm run dev
 | `npm run build` | Compilación de producción (`dist/`) |
 | `npm run preview` | Previsualización del build de producción |
 
-## Configuración de Neon Postgres
+## Configuración de Neon Postgres y Storage S3
 
 1. Crea una base gratuita en [Neon](https://console.neon.tech) — o añade la integración **Neon** desde el **Marketplace** de tu proyecto en Vercel (esto inyecta `DATABASE_URL` automáticamente).
 2. En **Vercel → Settings → Environment Variables** (o `.env.local` en local), confirma:
@@ -75,6 +76,13 @@ npm run dev
 ```env
 DATABASE_URL=postgres://usuario:password@ep-tu-proyecto.us-east-2.aws.neon.tech/neondb?sslmode=require
 SESSION_SECRET=tu-clave-secreta-larga-aleatoria
+
+# Opcional: bucket compatible con S3 (forcePathStyle: true) para fotos/videos originales
+AWS_ACCESS_KEY_ID=tu-access-key
+AWS_SECRET_ACCESS_KEY=tu-secret-key
+AWS_REGION=us-east-1
+AWS_ENDPOINT_URL_S3=https://tu-endpoint-s3
+S3_BUCKET=assets
 ```
 
 3. Las tablas se crean automáticamente en el primer arranque de la API (o puedes ejecutar manualmente `db/neon/0001_initial_schema.sql` en el SQL Editor de Neon).
