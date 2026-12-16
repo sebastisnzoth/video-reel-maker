@@ -220,7 +220,8 @@ export function buildDillingherReelProject(input: BuildDillingherReelInput): Ree
         captionPreset: 'classic',
         animation: 'fade',
         align: 'center',
-        verticalPosition: item.lyricLine && !isOpening ? 0.72 : 0.54,
+        // Keep text in the lower-third safe zone (above 0.82 UI bar) so band members' faces stay clear.
+        verticalPosition: item.lyricLine && !isOpening ? 0.72 : 0.68,
         fontSizeScale: 1,
         textColor: '#f5f5f4',
         accentColor: palette.accentColor,

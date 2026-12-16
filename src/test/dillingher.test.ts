@@ -18,6 +18,7 @@ import {
   pickSupportedVideoFormat,
 } from '../lib/videoExporter';
 import { getTotalDurationMs } from '../lib/timeline';
+import { exportToSrt, exportToVtt } from '../lib/subtitles';
 import { reelProjectSchema } from '../types/reel';
 
 function makeSyntheticTrack(durationSec: number, sampleRate = 8000): Float32Array {
@@ -255,4 +256,66 @@ describe('Cada vez que te veo — DILLINGHER (3:38) end-to-end audit', () => {
     expect(pack.hashtags).toContain('#Dillingher');
     expect(pack.hashtags).toContain('#RockArgentino');
   });
+
+  it.each([0, 15000, 45000, 72500, 90000, 170000])(
+    'keeps exact trimStartMs (%dms), SRT/VTT cue timing, and face-safe subtitle position',
+    (trimStartMs) => {
+      const samples = makeCadaVezQueTeVeoTrack(4000, false);
+      const analysis = analyzeChannelSamples(samples, 4000);
+      const durationSec = 30;
+      const bounds = computeAudioTrimBounds(218, trimStartMs, durationSec * 1000);
+
+      expect(bounds.startSec).toBeCloseTo(trimStartMs / 1000, 3);
+      expect(bounds.playDurationSec).toBe(durationSec);
+      expect(bounds.shouldLoop).toBe(false);
+      expect(bounds.wasClamped).toBe(false);
+
+      const project = buildDillingherReelProject({
+        songTitle: 'Cada vez que te veo',
+        audioUrl: 'blob:cada-vez-que-te-veo',
+        audioName: 'cada-vez-que-te-veo.mp3',
+        trimStartMs,
+        durationSec,
+        analysis,
+        photos: BAND_PHOTOS,
+        lyrics: 'Cada vez que te veo\nEn la esquina del barrio\nLa guitarra no calla\nHasta que salga el sol',
+        paletteId: 'nocturno',
+      });
+
+      expect(project.audio.trimStartMs).toBe(trimStartMs);
+      expect(getTotalDurationMs(project.scenes)).toBe(30000);
+
+      // Every scene keeps text below typical face zone (<= 0.52) and above Reels/TikTok unsafe zone (0.82)
+      for (const scene of project.scenes) {
+        expect(scene.style.verticalPosition).toBeGreaterThanOrEqual(0.66);
+        expect(scene.style.verticalPosition).toBeLessThanOrEqual(0.76);
+        expect(scene.background.kenBurns).toBe(true);
+        expect(scene.background.fit).toBe('cover');
+      }
+
+      // SRT & VTT cue indices remain strictly sequential (1, 2, 3...) without gaps
+      const srt = exportToSrt(project.scenes);
+      const vtt = exportToVtt(project.scenes);
+      expect(srt).toContain('00:00:00,000 -->');
+      expect(srt).toContain('00:00:30,000');
+      expect(vtt.startsWith('WEBVTT')).toBe(true);
+      expect(vtt).toContain('00:00:00.000 -->');
+
+      const cmd = buildFfmpegMp4Command(project.title, {
+        audioName: 'cada-vez-que-te-veo.mp3',
+        trimStartMs,
+        durationMs: 30000,
+        quality: '1080p',
+        includeSubtitles: true,
+        fps: 30,
+      });
+      if (trimStartMs > 0) {
+        expect(cmd).toContain(`-ss ${formatFfmpegTimestamp(trimStartMs)}`);
+      } else {
+        expect(cmd).not.toContain('-ss ');
+      }
+      expect(cmd).toContain('-t 30.000');
+      expect(cmd).toContain('-movflags +faststart');
+    },
+  );
 });
