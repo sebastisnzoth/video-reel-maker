@@ -19,7 +19,14 @@ export type BackgroundKind = 'gradient' | 'solid' | 'image' | 'video';
 
 export type AudioPresetId = 'none' | 'lofi' | 'energetic' | 'ambient' | 'pop' | 'cinematic';
 
-export type ExportFormat = 'webm-720p' | 'webm-1080p' | 'srt' | 'vtt' | 'json';
+export type ExportFormat =
+  | 'mp4-1080p'
+  | 'webm-720p'
+  | 'webm-1080p'
+  | 'cover-png'
+  | 'srt'
+  | 'vtt'
+  | 'json';
 
 export const aspectRatioSchema = z.enum(['9:16', '1:1', '16:9']);
 export const transitionTypeSchema = z.enum(['none', 'fade', 'slide-left', 'slide-up', 'zoom']);
@@ -28,6 +35,10 @@ export const textAnimationSchema = z.enum(['fade', 'pop', 'slide', 'typewriter']
 export const textAlignSchema = z.enum(['left', 'center', 'right']);
 export const backgroundKindSchema = z.enum(['gradient', 'solid', 'image', 'video']);
 export const audioPresetSchema = z.enum(['none', 'lofi', 'energetic', 'ambient', 'pop', 'cinematic']);
+
+export type KenBurnsMode = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
+
+export const kenBurnsModeSchema = z.enum(['zoom-in', 'zoom-out', 'pan-left', 'pan-right']);
 
 export const sceneBackgroundSchema = z.object({
   kind: backgroundKindSchema,
@@ -40,6 +51,7 @@ export const sceneBackgroundSchema = z.object({
   overlayOpacity: z.number().min(0).max(0.9).default(0.32),
   blur: z.number().min(0).max(20).default(0),
   kenBurns: z.boolean().default(true),
+  kenBurnsMode: kenBurnsModeSchema.optional(),
   fit: z.enum(['cover', 'contain']).default('cover'),
   showPattern: z.boolean().default(true),
 });
@@ -71,6 +83,7 @@ export const audioSettingsSchema = z.object({
   customUrl: z.string().optional(),
   customName: z.string().max(160).optional(),
   customStoragePath: z.string().max(300).optional(),
+  trimStartMs: z.number().min(0).optional(),
   volume: z.number().min(0).max(1).default(0.45),
   fadeOut: z.boolean().default(true),
   muted: z.boolean().default(false),

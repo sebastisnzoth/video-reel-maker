@@ -45,11 +45,11 @@ export function exportToVtt(scenes: ReelScene[]): string {
   const timings = getSceneTimings(scenes);
   const blocks: string[] = ['WEBVTT'];
 
-  timings.forEach((timing, idx) => {
+  timings.forEach((timing) => {
     const text = buildCueText(timing.scene);
     if (!text) return;
     blocks.push(
-      `${idx + 1}\n${formatVttTimestamp(timing.startMs)} --> ${formatVttTimestamp(
+      `${blocks.length}\n${formatVttTimestamp(timing.startMs)} --> ${formatVttTimestamp(
         timing.endMs,
       )}\n${text}`,
     );

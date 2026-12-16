@@ -134,7 +134,7 @@ export class ReelAudioPlayer {
   private cachedPreset: { id: AudioPresetId; buffer: AudioBuffer } | null = null;
   private activeToken = 0;
 
-  async start(settings: AudioSettings, offsetMs = 0, durationMs = 16000): Promise<void> {
+  async start(settings: AudioSettings, offsetMs = 0, _durationMs = 16000): Promise<void> {
     this.stop();
     if (settings.muted || settings.volume <= 0) return;
 
@@ -142,12 +142,71 @@ export class ReelAudioPlayer {
 
     if (settings.customUrl) {
       const audio = new Audio(settings.customUrl);
-      audio.loop = true;
+      // Keep original song strictly untouched: natural playbackRate = 1, preservesPitch = true.
+      audio.playbackRate = 1;
+      const pitchAudio = audio as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        mozPreservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+      };
+      pitchAudio.preservesPitch = true;
+      pitchAudio.mozPreservesPitch = true;
+      pitchAudio.webkitPreservesPitch = true;
+      // Never use native loop=true because native loop resets to 0:00 instead of trimStartMs.
+      audio.loop = false;
       audio.volume = Math.max(0, Math.min(1, settings.volume));
-      if (offsetMs > 0) {
-        audio.currentTime = (offsetMs / 1000) % Math.max(1, durationMs / 1000);
-      }
+      const baseStartSec = Math.max(0, (settings.trimStartMs ?? 0) / 1000);
+      const targetStartSec = baseStartSec + Math.max(0, offsetMs / 1000);
+
+      const handleEnded = () => {
+        if (token !== this.activeToken) return;
+        audio.currentTime =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? Math.min(Math.max(0, audio.duration - 0.1), baseStartSec)
+            : baseStartSec;
+        void audio.play().catch(() => {
+          // ignore autoplay error
+        });
+      };
+      audio.onended = handleEnded;
       this.customAudio = audio;
+
+      // Wait for metadata before seeking/playing so Safari & Chrome never play from 0:00 first.
+      if (audio.readyState < 1) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            audio.removeEventListener('loadedmetadata', done);
+            audio.removeEventListener('error', done);
+            resolve();
+          };
+          audio.addEventListener('loadedmetadata', done, { once: true });
+          audio.addEventListener('error', done, { once: true });
+          audio.load();
+        });
+      }
+      if (token !== this.activeToken) {
+        audio.onended = null;
+        return;
+      }
+
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        const clampedStart =
+          targetStartSec >= audio.duration
+            ? Math.min(Math.max(0, audio.duration - 0.1), baseStartSec)
+            : targetStartSec;
+        try {
+          audio.currentTime = Math.max(0, clampedStart);
+        } catch {
+          // Ignore seek errors on unseekable streams
+        }
+      } else if (targetStartSec > 0) {
+        try {
+          audio.currentTime = targetStartSec;
+        } catch {
+          // Ignore
+        }
+      }
+
       await audio.play().catch(() => {
         // Autoplay restriction or unsupported format — fail silently during preview
       });
@@ -226,6 +285,7 @@ export class ReelAudioPlayer {
       this.gain = null;
     }
     if (this.customAudio) {
+      this.customAudio.onended = null;
       this.customAudio.pause();
       this.customAudio = null;
     }

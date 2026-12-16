@@ -26,6 +26,7 @@ function ReelForgeApp() {
   const [projects, setProjects] = useState<ReelProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeProject, setActiveProject] = useState<ReelProject | null>(null);
+  const [openExportOnMount, setOpenExportOnMount] = useState(false);
   const [agnesConfig, setAgnesConfig] = useState<AgnesConfig | null>(() => loadAgnesConfig());
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [authOpen, setAuthOpen] = useState(false);
@@ -80,10 +81,11 @@ function ReelForgeApp() {
   );
 
   const handleCreateProject = useCallback(
-    async (project: ReelProject) => {
+    async (project: ReelProject, openExport = false) => {
       try {
         const saved = await saveProjectForUser(project, userId);
         setProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
+        setOpenExportOnMount(openExport);
         setActiveProject(saved);
         notify('success', `Proyecto "${saved.title}" creado.`);
       } catch (err) {
@@ -192,6 +194,7 @@ function ReelForgeApp() {
         <EditorStudio
           key={activeProject.id}
           initialProject={activeProject}
+          initialOpenExport={openExportOnMount}
           userId={userId}
           userEmail={user?.email ?? null}
           agnesConfig={agnesConfig}
@@ -199,6 +202,7 @@ function ReelForgeApp() {
           onSaveProject={handleSaveProject}
           onBackToDashboard={() => {
             setActiveProject(null);
+            setOpenExportOnMount(false);
             void refreshProjects();
           }}
           onOpenAuth={() => setAuthOpen(true)}
@@ -213,9 +217,15 @@ function ReelForgeApp() {
           userEmail={user?.email ?? null}
           agnesConfig={agnesConfig}
           onAgnesConfigChange={setAgnesConfig}
-          onOpenProject={setActiveProject}
+          onOpenProject={(proj) => {
+            setOpenExportOnMount(false);
+            setActiveProject(proj);
+          }}
           onCreateBlank={handleCreateBlank}
           onCreateFromTemplate={handleCreateFromTemplate}
+          onCreateCustomProject={(proj, openExport) => {
+            void handleCreateProject(proj, Boolean(openExport));
+          }}
           onCreateFromVideo={handleCreateFromVideo}
           onCreateFromPhoto={handleCreateFromPhoto}
           onDuplicateProject={handleDuplicate}
