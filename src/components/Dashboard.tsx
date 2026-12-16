@@ -188,7 +188,7 @@ export function Dashboard({
             <div className="max-w-2xl">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-[11px] font-semibold text-violet-300">
                 <Sparkles className="h-3 w-3" />
-                Renderizado 100% en el navegador · Sincronización Supabase
+                Renderizado 100% en el navegador · Sincronización Neon Postgres
               </span>
               <h1 className="mt-4 font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
                 Crea reels verticales listos para publicar en minutos
@@ -285,8 +285,8 @@ export function Dashboard({
               </h2>
               <p className="text-xs text-zinc-400">
                 {isCloudUser
-                  ? 'Guardados en tu cuenta de Supabase con seguridad RLS.'
-                  : 'Guardados localmente en este navegador. Conecta Supabase para sincronizarlos en la nube.'}
+                  ? 'Guardados en tu cuenta de Neon Postgres.'
+                  : 'Guardados localmente en este navegador. Conecta Neon Postgres para sincronizarlos en la nube.'}
               </p>
             </div>
             <div className="flex items-center gap-2">

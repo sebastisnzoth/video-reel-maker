@@ -1,6 +1,6 @@
 # ReelForge Studio — Video Reel Maker
 
-Estudio web de producción para crear, editar y exportar **reels verticales (9:16), cuadrados (1:1) y horizontales (16:9)** directamente desde el navegador, con persistencia local inmediata y sincronización full-stack en **Supabase**.
+Estudio web de producción para crear, editar y exportar **reels verticales (9:16), cuadrados (1:1) y horizontales (16:9)** directamente desde el navegador, con persistencia local inmediata y sincronización full-stack en **Neon Serverless Postgres**.
 
 ## Características principales
 
@@ -13,33 +13,39 @@ Estudio web de producción para crear, editar y exportar **reels verticales (9:1
 - **Audio integrado sin CORS ni copyright**: 5 pistas sintetizadas en tiempo real con **Web Audio API** (`Pulse Drive`, `Sunset Lo-Fi`, `Bright Creator`, `Glass Horizon`, `Launch Riser`) más subida de pistas propias (`.MP3`, `.WAV`, `.OGG`, `.M4A`).
 - **Foto a Video con Agnes AI (`agnes-video-2.5` y `agnes-video-2.5-flash`)**:
   - Configuración directa de `AGNES_API_KEY` en el Home (guardado local en navegador).
-  - Estudio **Foto a Video** en el Home y dentro del editor (*Medios*): sube una foto (o pega su URL pública HTTPS), añade opcionalmente un último fotograma (*Inicio → Fin*), elige prompt de movimiento, duración (`4s`–`12s`), resolución (`720P`/`1080P`/`1K`/`2K`) y formato (`9:16`, `1:1`, `16:9`, `3:4`, `4:3`).
-  - Proxy serverless `/api/agnes/videos` (`api/agnes/videos.ts`) incluido para evitar bloqueos CORS y permitir usar `AGNES_API_KEY` en el servidor de Vercel.
+  - Estudio **Foto a Video** en el Home y dentro del editor (*Medios*): sube una foto local (se comprime automáticamente a JPEG `<= 1280px`), pégala con `Ctrl+V` o introduce una URL pública HTTPS, elige prompt de movimiento, duración (`4s`–`12s`), resolución (`720P`/`1080P`/`1K`/`2K`) y formato (`9:16`, `1:1`, `16:9`, `3:4`, `4:3`).
+  - Proxy serverless `/api/agnes/videos` (`api/agnes/videos.ts`) incluido con respaldo en 1 clic (`?action=host-image` vía `agnes-image-2.1-flash`) si Agnes exige una URL HTTPS externa.
 - **Exportación real**:
   - Video **WebM HD (1080p)** o **WebM Rápido (720p)** usando `MediaRecorder` + mezcla de audio.
   - Subtítulos **`.SRT`** y **`.VTT`**.
   - Respaldo e importación de proyectos **`.JSON`**.
-- **Full-stack con Supabase (Auth + Postgres + Storage + RLS)**:
-  - Autenticación con correo/contraseña y recuperación de clave.
-  - Proyectos persistidos en `public.reel_projects` con políticas estrictas de **Row Level Security**.
-  - Subida privada de imágenes/videos/audio al bucket `reel-media` por carpeta de usuario.
+- **Full-stack con Neon Serverless Postgres (`@neondatabase/serverless`)**:
+  - Autenticación propia en `/api/auth` con hash `scrypt` (sal aleatoria) y cookies firmadas `HttpOnly` + `SameSite=Lax`.
+  - Proyectos persistidos en `public.reel_projects` vía `/api/projects` con aislamiento estricto por `user_id`.
+  - Guardado ligero de imágenes/medios (`<= 3 MB`) en `public.media_assets` servidos en `/api/media?id=...`.
   - Historial de exportaciones en `public.reel_exports`.
-  - **Modo invitado/local automático**: si aún no configuraste Supabase o no iniciaste sesión, la app funciona al 100% usando `localStorage`, y permite migrar los reels locales a tu cuenta con un clic.
+  - Esquema idempotente auto-inicializado en la primera petición (también disponible en `db/neon/0001_initial_schema.sql`).
+  - **Modo invitado/local automático**: si aún no conectaste `DATABASE_URL` o no iniciaste sesión, la app funciona al 100% usando `localStorage`, y permite migrar los reels locales a tu cuenta con un clic.
 - **Productividad**: deshacer/rehacer (`Ctrl+Z` / `Ctrl+Shift+Z`), autoguardado con debounce, zonas seguras de Instagram/TikTok, atajos de teclado (`?`) y diseño responsive.
 
 ## Arquitectura
 
 ```text
+api/
+├── _lib/neon.ts     # Cliente Neon Serverless, migración idempotente, scrypt + cookies HMAC
+├── auth.ts          # GET sesión, POST ?action=signup|login|logout
+├── projects.ts      # CRUD de reel_projects, migración batch y registro en reel_exports
+├── media.ts         # Subida y servicio binario desde media_assets
+└── agnes/videos.ts  # Proxy Agnes Video 2.5 + Agnes Image (?action=host-image)
+db/neon/
+└── 0001_initial_schema.sql
 src/
 ├── components/      # Dashboard, EditorStudio, LeftPanel, RightInspector, Timeline, PreviewStage, Modals
 ├── constants/       # Presets visuales/audio y plantillas listas para editar
-├── context/         # AuthContext (Supabase Auth)
-├── lib/             # Motor de canvas, exportador WebM, Web Audio synth, timeline, SRT/VTT, repositorio
+├── context/         # AuthContext (/api/auth)
+├── lib/             # Motor de canvas, exportador WebM, Web Audio synth, timeline, SRT/VTT, cliente Neon
 ├── types/           # Tipos TypeScript y validación Zod
 └── test/            # Pruebas unitarias y de integración con Vitest + Testing Library
-supabase/
-├── migrations/      # 0001_initial_schema.sql (tablas, triggers, RLS, bucket reel-media)
-└── seed.sql
 ```
 
 ## Desarrollo local
@@ -53,36 +59,27 @@ npm run dev
 
 | Comando | Descripción |
 | :--- | :--- |
-| `npm run dev` | Servidor de desarrollo Vite en `http://0.0.0.0:5173` |
-| `npm run typecheck` | Verificación estricta de TypeScript (`tsc --noEmit`) |
+| `npm run dev` | Servidor de desarrollo Vite + endpoints `/api/*` en `http://0.0.0.0:5173` |
+| `npm run typecheck` | Verificación estricta de TypeScript (`tsc -b --noEmit`) |
 | `npm run lint` | Análisis estático con ESLint 9 |
 | `npm test` | Suite de pruebas con Vitest |
 | `npm run test:coverage` | Cobertura de código con V8 |
 | `npm run build` | Compilación de producción (`dist/`) |
 | `npm run preview` | Previsualización del build de producción |
 
-## Configuración de Supabase
+## Configuración de Neon Postgres
 
-1. Crea un proyecto en [Supabase](https://supabase.com).
-2. Ejecuta `supabase/migrations/0001_initial_schema.sql` en el SQL Editor (crea `profiles`, `reel_projects`, `reel_exports`, políticas RLS y el bucket `reel-media`).
-3. Copia `.env.example` a `.env.local` y completa:
+1. Crea una base gratuita en [Neon](https://console.neon.tech) — o añade la integración **Neon** desde el **Marketplace** de tu proyecto en Vercel (esto inyecta `DATABASE_URL` automáticamente).
+2. En **Vercel → Settings → Environment Variables** (o `.env.local` en local), confirma:
 
 ```env
-VITE_SUPABASE_URL=https://tu-proyecto.supabase.co
-VITE_SUPABASE_ANON_KEY=tu-clave-publishable-o-anon
+DATABASE_URL=postgres://usuario:password@ep-tu-proyecto.us-east-2.aws.neon.tech/neondb?sslmode=require
+SESSION_SECRET=tu-clave-secreta-larga-aleatoria
 ```
 
-> Nunca subas `.env.local` ni claves `service_role` al repositorio.
+3. Las tablas se crean automáticamente en el primer arranque de la API (o puedes ejecutar manualmente `db/neon/0001_initial_schema.sql` en el SQL Editor de Neon).
 
-## Despliegue en Vercel
-
-El repositorio incluye `vercel.json` listo para producción con:
-- Build Vite (`npm run build` → `dist`)
-- Rewrite SPA para rutas del cliente
-- Cabeceras de seguridad (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`)
-- Caché inmutable para `/assets/*`
-
-Solo importa el repositorio en Vercel y define `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` en **Environment Variables**.
+> Nunca subas `.env.local` ni `DATABASE_URL` al repositorio.
 
 ## CI
 

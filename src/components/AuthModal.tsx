@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Cloud, CloudOff, Loader2, LogOut, UploadCloud, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getSupabaseConfigSummary } from '../lib/supabase';
 
 interface AuthModalProps {
   open: boolean;
@@ -11,7 +10,7 @@ interface AuthModalProps {
   onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
 }
 
-type AuthMode = 'login' | 'signup' | 'reset';
+type AuthMode = 'login' | 'signup';
 
 export function AuthModal({
   open,
@@ -20,42 +19,30 @@ export function AuthModal({
   onSyncLocalToCloud,
   onNotify,
 }: AuthModalProps) {
-  const { user, isConfigured, signInWithPassword, signUpWithPassword, sendPasswordReset, signOut } =
-    useAuth();
+  const { user, isConfigured, host, signInWithPassword, signUpWithPassword, signOut } = useAuth();
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!open) return null;
 
-  const summary = getSupabaseConfigSummary();
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setFeedback(null);
     setSubmitting(true);
     try {
       if (mode === 'login') {
         await signInWithPassword(email, password);
-        onNotify('success', 'Sesión iniciada en Supabase.');
+        onNotify('success', 'Sesión iniciada en Neon Postgres.');
         onClose();
-      } else if (mode === 'signup') {
-        const res = await signUpWithPassword(email, password, displayName);
-        if (res.needsEmailConfirm) {
-          setFeedback('Cuenta creada. Revisa tu correo para confirmar tu cuenta antes de entrar.');
-        } else {
-          onNotify('success', '¡Cuenta creada y sincronizada con Supabase!');
-          onClose();
-        }
       } else {
-        await sendPasswordReset(email);
-        setFeedback('Te enviamos un enlace de recuperación a tu correo.');
+        await signUpWithPassword(email, password, displayName);
+        onNotify('success', '¡Cuenta creada y sincronizada con Neon Postgres!');
+        onClose();
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo completar la operación.');
@@ -100,12 +87,12 @@ export function AuthModal({
             </div>
             <div>
               <h2 id="auth-modal-title" className="text-base font-bold text-white">
-                {user ? 'Tu cuenta en la nube' : 'Nube Supabase'}
+                {user ? 'Tu cuenta en Neon' : 'Neon Postgres'}
               </h2>
               <p className="text-xs text-zinc-400">
                 {isConfigured
-                  ? `Conectado a ${summary.host}`
-                  : 'Modo local activo (sin variables de Supabase)'}
+                  ? `Conectado a ${host || 'Neon Serverless'}`
+                  : 'Modo local activo (sin DATABASE_URL)'}
               </p>
             </div>
           </div>
@@ -123,16 +110,18 @@ export function AuthModal({
           {!isConfigured ? (
             <div className="space-y-4">
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-100">
-                La app funciona completamente en <strong>modo local</strong> usando el almacenamiento del navegador. Para habilitar autenticación, guardado en la nube y Supabase Storage:
+                La app funciona completamente en <strong>modo local</strong> usando el almacenamiento del navegador. Para habilitar cuentas, proyectos sincronizados y guardado de fotos en <strong>Neon Postgres</strong>:
               </div>
               <ol className="list-inside list-decimal space-y-2 text-xs text-zinc-300">
                 <li>
-                  Ejecuta <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-violet-300">supabase/migrations/0001_initial_schema.sql</code> en tu proyecto de Supabase.
+                  Crea una base gratuita en <strong className="text-emerald-300">console.neon.tech</strong> o añade la integración <strong>Neon</strong> desde el Marketplace de tu proyecto en Vercel.
                 </li>
                 <li>
-                  Copia <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-violet-300">.env.example</code> a <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-violet-300">.env.local</code> con <code className="text-emerald-300">VITE_SUPABASE_URL</code> y <code className="text-emerald-300">VITE_SUPABASE_ANON_KEY</code>.
+                  Configura <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-emerald-300">DATABASE_URL</code> (y opcionalmente <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-violet-300">SESSION_SECRET</code>) en las variables de entorno de Vercel o en tu <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-zinc-200">.env.local</code>.
                 </li>
-                <li>Reinicia el servidor o configura las mismas variables en Vercel.</li>
+                <li>
+                  Las tablas (<code className="rounded bg-zinc-900 px-1 py-0.5 text-violet-300">users</code>, <code className="rounded bg-zinc-900 px-1 py-0.5 text-violet-300">reel_projects</code>, <code className="rounded bg-zinc-900 px-1 py-0.5 text-violet-300">reel_exports</code>, <code className="rounded bg-zinc-900 px-1 py-0.5 text-violet-300">media_assets</code>) se crean automáticamente al conectar, o puedes ejecutar <code className="rounded bg-zinc-900 px-1 py-0.5 text-violet-300">db/neon/0001_initial_schema.sql</code>.
+                </li>
               </ol>
               <button
                 type="button"
@@ -148,7 +137,7 @@ export function AuthModal({
                 <p className="text-xs text-zinc-400">Sesión activa como</p>
                 <p className="mt-1 truncate text-sm font-semibold text-white">{user.email}</p>
                 <p className="mt-2 text-xs text-emerald-400">
-                  ● Sincronización automática con Supabase activa
+                  ● Sincronización automática con Neon Postgres activa
                 </p>
               </div>
 
@@ -164,7 +153,7 @@ export function AuthModal({
                   ) : (
                     <UploadCloud className="h-4 w-4" />
                   )}
-                  Migrar {localCount} reel{localCount === 1 ? '' : 's'} local{localCount === 1 ? '' : 'es'} a Supabase
+                  Migrar {localCount} reel{localCount === 1 ? '' : 's'} local{localCount === 1 ? '' : 'es'} a Neon
                 </button>
               )}
 
@@ -185,7 +174,6 @@ export function AuthModal({
                   onClick={() => {
                     setMode('login');
                     setErrorMsg(null);
-                    setFeedback(null);
                   }}
                   className={`rounded-lg py-2 transition ${
                     mode === 'login' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
@@ -198,7 +186,6 @@ export function AuthModal({
                   onClick={() => {
                     setMode('signup');
                     setErrorMsg(null);
-                    setFeedback(null);
                   }}
                   className={`rounded-lg py-2 transition ${
                     mode === 'signup' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
@@ -233,29 +220,22 @@ export function AuthModal({
                 />
               </div>
 
-              {mode !== 'reset' && (
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-zinc-300">Contraseña</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Mínimo 6 caracteres"
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-violet-500"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-300">Contraseña</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-violet-500"
+                />
+              </div>
 
               {errorMsg && (
                 <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
                   {errorMsg}
-                </div>
-              )}
-              {feedback && (
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
-                  {feedback}
                 </div>
               )}
 
@@ -265,22 +245,8 @@ export function AuthModal({
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 py-2.5 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
               >
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                {mode === 'login'
-                  ? 'Entrar'
-                  : mode === 'signup'
-                    ? 'Registrarme'
-                    : 'Enviar enlace'}
+                {mode === 'login' ? 'Entrar' : 'Registrarme'}
               </button>
-
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => setMode(mode === 'reset' ? 'login' : 'reset')}
-                  className="text-xs text-zinc-400 transition hover:text-violet-300"
-                >
-                  {mode === 'reset' ? 'Volver a iniciar sesión' : '¿Olvidaste tu contraseña?'}
-                </button>
-              </div>
             </form>
           )}
         </div>

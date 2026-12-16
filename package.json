@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Estudio web de producción para crear, editar y exportar reels verticales con sincronización en Supabase.",
+  "description": "Estudio web de producción para crear, editar y exportar reels verticales con sincronización en Neon Postgres.",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -15,7 +15,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.49.4",
+    "@neondatabase/serverless": "^1.2.2",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

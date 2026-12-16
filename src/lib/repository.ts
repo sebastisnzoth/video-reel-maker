@@ -7,12 +7,12 @@ import {
   type ReelProject,
   type ReelProjectPayload,
 } from '../types/reel';
-import { supabase } from './supabase';
+import { apiRequest } from './neonClient';
 import { getTotalDurationMs } from './timeline';
 
 export const LOCAL_STORAGE_KEY = 'reelforge.projects.v1';
 
-interface SupabaseReelRow {
+export interface CloudReelRow {
   id: string;
   user_id: string;
   title: string;
@@ -50,8 +50,7 @@ export function loadLocalProjects(): ReelProject[] {
 
 export function saveLocalProjects(projects: ReelProject[]): void {
   try {
-    const serialized = JSON.stringify(projects);
-    localStorage.setItem(LOCAL_STORAGE_KEY, serialized);
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(projects));
   } catch {
     // Quota exceeded — ignore gracefully so editor keeps running
   }
@@ -65,7 +64,8 @@ export function upsertLocalProject(project: ReelProject): ReelProject[] {
     source: 'local',
   };
   const idx = existing.findIndex((p) => p.id === nextProject.id);
-  const next = idx >= 0 ? existing.map((p, i) => (i === idx ? nextProject : p)) : [nextProject, ...existing];
+  const next =
+    idx >= 0 ? existing.map((p, i) => (i === idx ? nextProject : p)) : [nextProject, ...existing];
   saveLocalProjects(next);
   return next;
 }
@@ -77,7 +77,7 @@ export function deleteLocalProject(projectId: string): ReelProject[] {
   return next;
 }
 
-export function mapSupabaseRowToProject(row: SupabaseReelRow): ReelProject | null {
+export function mapCloudRowToProject(row: CloudReelRow): ReelProject | null {
   const payloadResult = reelProjectPayloadSchema.safeParse(row.payload);
   if (!payloadResult.success) return null;
 
@@ -95,18 +95,17 @@ export function mapSupabaseRowToProject(row: SupabaseReelRow): ReelProject | nul
   };
 }
 
-export function projectToSupabasePayload(project: ReelProject, userId: string) {
+export function projectToCloudPayload(project: ReelProject) {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(project.id);
   const id = isUuid ? project.id : createId('reel');
 
   const payload: ReelProjectPayload = {
     scenes: project.scenes.map((scene) => ({
       ...scene,
-      // Avoid pushing transient blob: object URLs to cloud DB
-      background:
-        scene.background.mediaUrl?.startsWith('blob:')
-          ? { ...scene.background, mediaUrl: undefined, kind: 'gradient' }
-          : scene.background,
+      // Avoid pushing transient blob: object URLs to Neon Postgres
+      background: scene.background.mediaUrl?.startsWith('blob:')
+        ? { ...scene.background, mediaUrl: undefined, kind: 'gradient' }
+        : scene.background,
     })),
     audio: project.audio.customUrl?.startsWith('blob:')
       ? { ...project.audio, customUrl: undefined, customName: undefined }
@@ -116,7 +115,6 @@ export function projectToSupabasePayload(project: ReelProject, userId: string) {
 
   return {
     id,
-    user_id: userId,
     title: project.title.trim() || 'Reel sin título',
     aspect_ratio: project.aspectRatio,
     total_duration_ms: getTotalDurationMs(project.scenes),
@@ -127,34 +125,21 @@ export function projectToSupabasePayload(project: ReelProject, userId: string) {
 }
 
 export async function listProjectsForUser(userId: string | null): Promise<ReelProject[]> {
-  if (!supabase || !userId) {
+  if (!userId) {
     return loadLocalProjects();
   }
 
-  const { data, error } = await supabase
-    .from('reel_projects')
-    .select('*')
-    .eq('user_id', userId)
-    .eq('is_archived', false)
-    .order('updated_at', { ascending: false });
-
-  if (error) {
-    throw new Error(`No se pudieron cargar los proyectos de Supabase: ${error.message}`);
-  }
-
-  const rows = (data ?? []) as SupabaseReelRow[];
-  const mapped = rows
-    .map(mapSupabaseRowToProject)
+  const res = await apiRequest<{ projects: CloudReelRow[] }>('/api/projects', { method: 'GET' });
+  return (res.projects ?? [])
+    .map(mapCloudRowToProject)
     .filter((item): item is ReelProject => item !== null);
-
-  return mapped;
 }
 
 export async function saveProjectForUser(
   project: ReelProject,
   userId: string | null,
 ): Promise<ReelProject> {
-  if (!supabase || !userId) {
+  if (!userId) {
     const saved: ReelProject = {
       ...project,
       updatedAt: new Date().toISOString(),
@@ -164,20 +149,15 @@ export async function saveProjectForUser(
     return saved;
   }
 
-  const record = projectToSupabasePayload(project, userId);
-  const { data, error } = await supabase
-    .from('reel_projects')
-    .upsert(record, { onConflict: 'id' })
-    .select('*')
-    .single();
+  const record = projectToCloudPayload(project);
+  const res = await apiRequest<{ project: CloudReelRow }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify(record),
+  });
 
-  if (error) {
-    throw new Error(`No se pudo guardar en Supabase: ${error.message}`);
-  }
-
-  const mapped = mapSupabaseRowToProject(data as SupabaseReelRow);
+  const mapped = mapCloudRowToProject(res.project);
   if (!mapped) {
-    throw new Error('Respuesta inválida de Supabase al guardar el proyecto.');
+    throw new Error('Respuesta inválida de Neon Postgres al guardar el proyecto.');
   }
   return mapped;
 }
@@ -186,36 +166,26 @@ export async function deleteProjectForUser(
   projectId: string,
   userId: string | null,
 ): Promise<void> {
-  if (!supabase || !userId) {
+  if (!userId) {
     deleteLocalProject(projectId);
     return;
   }
 
-  const { error } = await supabase
-    .from('reel_projects')
-    .delete()
-    .eq('id', projectId)
-    .eq('user_id', userId);
-
-  if (error) {
-    throw new Error(`No se pudo eliminar en Supabase: ${error.message}`);
-  }
+  const qs = new URLSearchParams({ id: projectId });
+  await apiRequest<{ ok: boolean }>(`/api/projects?${qs.toString()}`, { method: 'DELETE' });
 }
 
 export async function migrateLocalProjectsToCloud(userId: string): Promise<number> {
-  if (!supabase) return 0;
+  if (!userId) return 0;
   const local = loadLocalProjects();
   if (local.length === 0) return 0;
 
-  let migrated = 0;
-  for (const project of local) {
-    const record = projectToSupabasePayload(project, userId);
-    const { error } = await supabase.from('reel_projects').upsert(record, { onConflict: 'id' });
-    if (!error) {
-      migrated += 1;
-    }
-  }
-  return migrated;
+  const payload = local.map((project) => projectToCloudPayload(project));
+  const res = await apiRequest<{ migrated: number }>('/api/projects?action=migrate', {
+    method: 'POST',
+    body: JSON.stringify({ projects: payload }),
+  });
+  return res.migrated ?? 0;
 }
 
 export async function logExportEvent(
@@ -225,17 +195,24 @@ export async function logExportEvent(
   durationMs: number,
   fileSizeBytes?: number,
 ): Promise<void> {
-  if (!supabase || !userId) return;
+  if (!userId) return;
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectId);
   if (!isUuid) return;
 
-  await supabase.from('reel_exports').insert({
-    project_id: projectId,
-    user_id: userId,
-    format,
-    duration_ms: Math.max(1, Math.round(durationMs)),
-    file_size_bytes: typeof fileSizeBytes === 'number' ? Math.max(0, Math.round(fileSizeBytes)) : null,
-  });
+  try {
+    await apiRequest<{ ok: boolean }>('/api/projects?action=log-export', {
+      method: 'POST',
+      body: JSON.stringify({
+        project_id: projectId,
+        format,
+        duration_ms: Math.max(1, Math.round(durationMs)),
+        file_size_bytes:
+          typeof fileSizeBytes === 'number' ? Math.max(0, Math.round(fileSizeBytes)) : null,
+      }),
+    });
+  } catch {
+    // Non-blocking analytics log
+  }
 }
 
 export function duplicateProject(project: ReelProject): ReelProject {

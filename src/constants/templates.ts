@@ -132,7 +132,7 @@ export const REEL_TEMPLATES: ReelTemplate[] = [
           createDefaultScene({
             badge: 'LA SOLUCIÓN',
             headline: 'Edita, previsualiza y exporta en HD',
-            caption: 'Transiciones reales, música sintetizada, subtítulos SRT y guardado en Supabase.',
+            caption: 'Transiciones reales, música sintetizada, subtítulos SRT y guardado en Neon Postgres.',
             durationMs: 3800,
             transitionIn: 'slide-up',
             background: {

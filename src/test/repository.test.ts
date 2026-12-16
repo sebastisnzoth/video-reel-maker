@@ -5,8 +5,8 @@ import {
   deleteLocalProject,
   duplicateProject,
   loadLocalProjects,
-  mapSupabaseRowToProject,
-  projectToSupabasePayload,
+  mapCloudRowToProject,
+  projectToCloudPayload,
   upsertLocalProject,
   validateImportedProjectJson,
 } from '../lib/repository';
@@ -29,22 +29,22 @@ describe('repository & schema mapping', () => {
     expect(afterDelete.some((p) => p.id === custom.id)).toBe(false);
   });
 
-  it('strips transient blob URLs when preparing Supabase payload', () => {
+  it('strips transient blob URLs when preparing Neon Postgres payload', () => {
     const project = createBlankProject('Cloud Sync');
     project.scenes[0].background.kind = 'image';
     project.scenes[0].background.mediaUrl = 'blob:http://localhost/temp-img';
     project.audio.customUrl = 'blob:http://localhost/temp-audio';
     project.audio.customName = 'track.mp3';
 
-    const row = projectToSupabasePayload(project, 'user-123');
-    expect(row.user_id).toBe('user-123');
+    const row = projectToCloudPayload(project);
     expect(row.scene_count).toBe(1);
     expect(row.payload.scenes[0].background.mediaUrl).toBeUndefined();
     expect(row.payload.scenes[0].background.kind).toBe('gradient');
     expect(row.payload.audio.customUrl).toBeUndefined();
 
-    const mapped = mapSupabaseRowToProject({
+    const mapped = mapCloudRowToProject({
       ...row,
+      user_id: 'user-123',
       is_archived: false,
       created_at: project.createdAt,
       updated_at: project.updatedAt,

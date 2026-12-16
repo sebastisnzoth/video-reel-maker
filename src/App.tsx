@@ -178,7 +178,7 @@ function ReelForgeApp() {
     try {
       const migrated = await migrateLocalProjectsToCloud(userId);
       await refreshProjects();
-      notify('success', `${migrated} reel${migrated === 1 ? '' : 's'} migrado${migrated === 1 ? '' : 's'} a Supabase.`);
+      notify('success', `${migrated} reel${migrated === 1 ? '' : 's'} migrado${migrated === 1 ? '' : 's'} a Neon Postgres.`);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Error durante la migración.');
     }

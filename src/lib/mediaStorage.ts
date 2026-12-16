@@ -1,7 +1,6 @@
 import { MAX_UPLOAD_BYTES } from '../constants/presets';
-import { createId } from '../constants/templates';
 import { prepareImageForAgnes } from './imagePrepare';
-import { supabase } from './supabase';
+import { apiRequest } from './neonClient';
 
 export interface UploadedMediaResult {
   url: string;
@@ -30,13 +29,9 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function sanitizeFileName(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(-64) || 'media';
-}
-
 /**
- * Uploads media to Supabase Storage (`reel-media`) when signed in,
- * or converts to local Data URL / Object URL in Guest mode.
+ * Uploads small media (<= 3 MB) to Neon Postgres (`/api/media`) when signed in,
+ * or keeps local Data URL / Object URL in Guest mode (and for larger video/audio files).
  */
 export async function uploadMediaFile(
   file: File,
@@ -52,31 +47,57 @@ export async function uploadMediaFile(
     throw new Error('El archivo supera el límite de 25 MB para edición fluida en el navegador.');
   }
 
-  if (supabase && userId) {
-    const path = `${userId}/${kind}/${createId('asset')}-${sanitizeFileName(file.name)}`;
-    const { error } = await supabase.storage.from('reel-media').upload(path, file, {
-      upsert: false,
-      contentType: file.type,
-      cacheControl: '3600',
-    });
-    if (error) {
-      throw new Error(`Error al subir a Supabase Storage: ${error.message}`);
+  if (userId) {
+    if (kind === 'image') {
+      const prepared = await prepareImageForAgnes(file);
+      if (prepared.approxBytes <= 2.9 * 1024 * 1024) {
+        const res = await apiRequest<{
+          id: string;
+          url: string;
+          name: string;
+          storagePath: string;
+        }>('/api/media', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: file.name,
+            mimeType: 'image/jpeg',
+            dataUrl: prepared.dataUrl,
+            isPublic: false,
+          }),
+        });
+        return {
+          url: res.url,
+          name: res.name,
+          storagePath: res.storagePath,
+          kind,
+        };
+      }
+    } else if (file.size <= 2.8 * 1024 * 1024) {
+      const dataUrl = await readAsDataUrl(file);
+      const res = await apiRequest<{
+        id: string;
+        url: string;
+        name: string;
+        storagePath: string;
+      }>('/api/media', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: file.name,
+          mimeType: file.type,
+          dataUrl,
+          isPublic: false,
+        }),
+      });
+      return {
+        url: res.url,
+        name: res.name,
+        storagePath: res.storagePath,
+        kind,
+      };
     }
-    const { data: signedData, error: signedError } = await supabase.storage
-      .from('reel-media')
-      .createSignedUrl(path, 60 * 60 * 24 * 7);
-    if (signedError || !signedData?.signedUrl) {
-      throw new Error('Archivo subido, pero no se pudo generar la URL temporal de acceso.');
-    }
-    return {
-      url: signedData.signedUrl,
-      name: file.name,
-      storagePath: path,
-      kind,
-    };
   }
 
-  // Local fallback: small images as Data URL (survives reload); video/audio/large images as Object URL
+  // Local fallback: small images as Data URL (survives reload); video/audio/large files as Object URL
   const url =
     kind === 'image' && file.size <= 2 * 1024 * 1024
       ? await readAsDataUrl(file)
@@ -91,8 +112,10 @@ export async function uploadMediaFile(
 
 /**
  * Prepares an image for Agnes Video 2.5 API:
- * - When signed in with Supabase, uploads to `reel-media` bucket and returns a public 1-hour signed HTTPS URL.
- * - Otherwise optimizes/compresses the photo client-side as a compact JPEG Data URL (<1 MB typical).
+ * - Compresses client-side to JPEG <= 1280px via canvas.
+ * - When signed in with Neon Postgres, persists it via `/api/media` (`isPublic: true`)
+ *   and returns an HTTPS URL served from `/api/media?id=...` (falls back to Data URI on error).
+ * - Otherwise returns the compact JPEG Data URL directly for Agnes AI.
  */
 export async function uploadPhotoForAgnes(
   file: File,
@@ -113,33 +136,37 @@ export async function uploadPhotoForAgnes(
     throw new Error('Agnes Video 2.5 acepta imágenes de hasta 15 MB.');
   }
 
-  if (supabase && userId) {
-    const path = `${userId}/agnes-inputs/${createId('frame')}-${sanitizeFileName(file.name)}`;
-    const { error } = await supabase.storage.from('reel-media').upload(path, file, {
-      upsert: false,
-      contentType: file.type,
-      cacheControl: '3600',
-    });
-    if (error) {
-      throw new Error(`No se pudo subir la foto a Supabase Storage: ${error.message}`);
+  const prepared = await prepareImageForAgnes(file);
+
+  if (userId && prepared.approxBytes <= 2.9 * 1024 * 1024) {
+    try {
+      const res = await apiRequest<{
+        id: string;
+        url: string;
+        name: string;
+        isPublicUrl: boolean;
+      }>('/api/media', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: file.name,
+          mimeType: 'image/jpeg',
+          dataUrl: prepared.dataUrl,
+          isPublic: true,
+        }),
+      });
+      return {
+        url: res.url,
+        name: res.name,
+        isPublicUrl: res.isPublicUrl,
+        width: prepared.width,
+        height: prepared.height,
+        approxBytes: prepared.approxBytes,
+      };
+    } catch {
+      // Fall back cleanly to inline compressed Data URI so video creation never stalls
     }
-    const { data, error: signErr } = await supabase.storage
-      .from('reel-media')
-      .createSignedUrl(path, 3600);
-    if (signErr || !data?.signedUrl) {
-      throw new Error('Foto subida, pero no se pudo crear la URL pública temporal.');
-    }
-    return {
-      url: data.signedUrl,
-      name: file.name,
-      isPublicUrl: true,
-      width: null,
-      height: null,
-      approxBytes: file.size,
-    };
   }
 
-  const prepared = await prepareImageForAgnes(file);
   return {
     url: prepared.dataUrl,
     name: file.name,

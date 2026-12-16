@@ -37,20 +37,30 @@ describe('ReelForge Studio App integration', () => {
   });
 
   it('generates video from photo URL on Home and opens it as a Reel in Editor', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          video_id: 'video_home_1',
-          model: 'agnes-video-2.5',
-          status: 'queued',
-          progress: 0,
-        }),
-      })
-      .mockResolvedValueOnce({
+    let agnesPollCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/auth')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ configured: false, host: null, user: null }),
+        };
+      }
+      if (url === '/api/agnes/videos') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            video_id: 'video_home_1',
+            model: 'agnes-video-2.5',
+            status: 'queued',
+            progress: 0,
+          }),
+        };
+      }
+      agnesPollCount += 1;
+      return {
         ok: true,
         status: 200,
         json: async () => ({
@@ -60,7 +70,9 @@ describe('ReelForge Studio App integration', () => {
           size: '720P',
           url: 'https://cdn.example.com/generated-reel.mp4',
         }),
-      });
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
     const user = userEvent.setup();
     render(<App />);
@@ -79,6 +91,7 @@ describe('ReelForge Studio App integration', () => {
     expect(
       await screen.findByRole('button', { name: /Abrir como Reel/i }, { timeout: 6000 }),
     ).toBeInTheDocument();
+    expect(agnesPollCount).toBe(1);
 
     await user.click(screen.getByRole('button', { name: /Abrir como Reel/i }));
     expect(await screen.findByLabelText(/Título del reel/i)).toHaveValue(
@@ -88,34 +101,51 @@ describe('ReelForge Studio App integration', () => {
   });
 
   it('uploads a local photo, sends it directly, and offers 1-click Agnes Image rehost retry on URL rejection', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 400,
-        json: async () => ({
-          error: { message: 'first_frame must be a valid HTTP URL' },
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          data: [{ url: 'https://storage.googleapis.com/agnes-aigc/rehosted.png' }],
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          video_id: 'video_retry_1',
-          model: 'agnes-video-2.5',
-          status: 'queued',
-          progress: 0,
-        }),
-      })
-      .mockResolvedValueOnce({
+    const agnesCalls: Array<{ url: string; body?: unknown }> = [];
+    let videoAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/auth')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ configured: false, host: null, user: null }),
+        };
+      }
+      agnesCalls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+
+      if (url === '/api/agnes/videos?action=host-image') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [{ url: 'https://storage.googleapis.com/agnes-aigc/rehosted.png' }],
+          }),
+        };
+      }
+      if (url === '/api/agnes/videos') {
+        videoAttempts += 1;
+        if (videoAttempts === 1) {
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              error: { message: 'first_frame must be a valid HTTP URL' },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            video_id: 'video_retry_1',
+            model: 'agnes-video-2.5',
+            status: 'queued',
+            progress: 0,
+          }),
+        };
+      }
+      return {
         ok: true,
         status: 200,
         json: async () => ({
@@ -125,7 +155,9 @@ describe('ReelForge Studio App integration', () => {
           size: '720P',
           url: 'https://cdn.example.com/retried-reel.mp4',
         }),
-      });
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
     const user = userEvent.setup();
     render(<App />);
@@ -164,16 +196,17 @@ describe('ReelForge Studio App integration', () => {
     const rehostBtn = await screen.findByRole('button', {
       name: /Publicar enlace HTTPS vía Agnes Image y reintentar/i,
     });
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/agnes/videos');
+    expect(agnesCalls[0]?.url).toBe('/api/agnes/videos');
 
     // Click 1-click rehost & retry -> calls host-image, then retries POST /v1/videos and polls
     await user.click(rehostBtn);
     expect(
       await screen.findByRole('button', { name: /Abrir como Reel/i }, { timeout: 6000 }),
     ).toBeInTheDocument();
-    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/agnes/videos?action=host-image');
-    const retryBody = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body));
-    expect(retryBody.first_frame).toBe('https://storage.googleapis.com/agnes-aigc/rehosted.png');
+    expect(agnesCalls[1]?.url).toBe('/api/agnes/videos?action=host-image');
+    expect((agnesCalls[2]?.body as { first_frame?: string })?.first_frame).toBe(
+      'https://storage.googleapis.com/agnes-aigc/rehosted.png',
+    );
 
     vi.unstubAllGlobals();
   }, 15000);

@@ -286,7 +286,7 @@ export function AgnesApiCard({ onConfigChange, onNotify }: AgnesApiCardProps) {
         <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-zinc-500">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400/80" />
           <span>
-            Se guarda solo en el almacenamiento local de tu navegador (no se sube a Git ni a Supabase). Para uso público multiusuario, conviene mover la clave a una Edge Function o API route en servidor.
+            Se guarda solo en el almacenamiento local de tu navegador (no se sube a Git ni a Neon). Para uso público multiusuario, conviene mover la clave a la variable <code className="text-zinc-300">AGNES_API_KEY</code> en el servidor.
           </span>
         </p>
       </form>
