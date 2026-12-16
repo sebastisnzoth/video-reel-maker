@@ -64,27 +64,40 @@ export function analyzeChannelSamples(
     flux[f] = delta > 0 ? delta : 0;
   }
 
-  // Adaptive local threshold peak picking
+  // Adaptive local threshold peak picking (with second pass for compressed rock masters)
   const localRadius = Math.max(4, Math.round(400 / frameDurationMs));
   const minPeakGapFrames = Math.max(1, Math.round(240 / frameDurationMs));
-  const beatTimesMs: number[] = [];
-  let lastPeakFrame = -minPeakGapFrames;
 
-  for (let f = 1; f < totalFrames - 1; f += 1) {
-    const val = flux[f];
-    if (val < 0.08) continue;
-    if (val < flux[f - 1] || val < flux[f + 1]) continue;
-    if (f - lastPeakFrame < minPeakGapFrames) continue;
+  const detectPeaks = (minFloor: number, minMeanMult: number): number[] => {
+    const peaks: number[] = [];
+    let lastPeakFrame = -minPeakGapFrames;
+    for (let f = 1; f < totalFrames - 1; f += 1) {
+      const val = flux[f];
+      if (val < minFloor * 0.72) continue;
+      if (val < flux[f - 1] || val < flux[f + 1]) continue;
+      if (f - lastPeakFrame < minPeakGapFrames) continue;
 
-    const winStart = Math.max(0, f - localRadius);
-    const winEnd = Math.min(totalFrames, f + localRadius + 1);
-    let mean = 0;
-    for (let w = winStart; w < winEnd; w += 1) mean += flux[w];
-    mean /= Math.max(1, winEnd - winStart);
+      const winStart = Math.max(0, f - localRadius);
+      const winEnd = Math.min(totalFrames, f + localRadius + 1);
+      let mean = 0;
+      for (let w = winStart; w < winEnd; w += 1) mean += flux[w];
+      mean /= Math.max(1, winEnd - winStart);
 
-    if (val > Math.max(0.11, mean * 1.65)) {
-      beatTimesMs.push(Math.round(f * frameDurationMs));
-      lastPeakFrame = f;
+      if (val > Math.max(minFloor, mean * minMeanMult)) {
+        peaks.push(Math.round(f * frameDurationMs));
+        lastPeakFrame = f;
+      }
+    }
+    return peaks;
+  };
+
+  let beatTimesMs = detectPeaks(0.11, 1.65);
+  const expectedMinBeats = Math.max(3, Math.floor((durationMs / 1000) * 0.55));
+  if (beatTimesMs.length < expectedMinBeats) {
+    // Heavily mastered rock mixes have smaller positive RMS jumps; fall back to a gentler threshold.
+    const relaxed = detectPeaks(0.055, 1.48);
+    if (relaxed.length > beatTimesMs.length) {
+      beatTimesMs = relaxed;
     }
   }
 

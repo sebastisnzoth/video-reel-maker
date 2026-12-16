@@ -24,6 +24,9 @@ export interface ExportVideoResult {
   durationMs: number;
   width: number;
   height: number;
+  audioIncluded: boolean;
+  audioStartSec: number;
+  warnings: string[];
 }
 
 export interface SupportedVideoFormat {
@@ -31,6 +34,23 @@ export interface SupportedVideoFormat {
   extension: 'mp4' | 'webm';
   isNativeMp4: boolean;
   label: string;
+}
+
+export interface AudioTrimBounds {
+  startSec: number;
+  endSec: number;
+  playDurationSec: number;
+  shouldLoop: boolean;
+  wasClamped: boolean;
+}
+
+export interface FfmpegCommandOptions {
+  audioName?: string;
+  trimStartMs?: number;
+  durationMs?: number;
+  quality?: '1080p' | '720p';
+  includeSubtitles?: boolean;
+  fps?: number;
 }
 
 const MP4_CANDIDATES = [
@@ -47,6 +67,62 @@ const WEBM_CANDIDATES = [
   'video/webm;codecs=vp8',
   'video/webm',
 ];
+
+/**
+ * Pure helper computing exact audio playback bounds for a trimmed segment.
+ * Guarantees exact start offset (e.g. 45s -> 45.000s), untouched speed, and
+ * explicit clamping/looping info if the remaining track is shorter than the reel.
+ */
+export function computeAudioTrimBounds(
+  audioDurationSec: number,
+  trimStartMs: number,
+  reelDurationMs: number,
+): AudioTrimBounds {
+  const safeDuration = Number.isFinite(audioDurationSec) && audioDurationSec > 0 ? audioDurationSec : 0;
+  const requestedStartSec = Math.max(0, trimStartMs / 1000);
+  const reelDurationSec = Math.max(0.1, reelDurationMs / 1000);
+
+  if (safeDuration <= 0) {
+    return {
+      startSec: 0,
+      endSec: reelDurationSec,
+      playDurationSec: reelDurationSec,
+      shouldLoop: false,
+      wasClamped: requestedStartSec > 0,
+    };
+  }
+
+  const maxStart = Math.max(0, safeDuration - 0.1);
+  const wasClamped = requestedStartSec > maxStart;
+  const startSec = wasClamped ? maxStart : requestedStartSec;
+  const remainingSec = Math.max(0, safeDuration - startSec);
+  const shouldLoop = remainingSec + 0.02 < reelDurationSec;
+  const playDurationSec = shouldLoop ? reelDurationSec : Math.min(reelDurationSec, remainingSec);
+
+  return {
+    startSec: Number(startSec.toFixed(3)),
+    endSec: Number(Math.min(safeDuration, startSec + playDurationSec).toFixed(3)),
+    playDurationSec: Number(playDurationSec.toFixed(3)),
+    shouldLoop,
+    wasClamped,
+  };
+}
+
+/** Formats milliseconds into FFmpeg timestamp HH:MM:SS.mmm (e.g. 45000 -> 00:00:45.000). */
+export function formatFfmpegTimestamp(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const hours = Math.floor(safe / 3_600_000);
+  const minutes = Math.floor((safe % 3_600_000) / 60_000);
+  const seconds = Math.floor((safe % 60_000) / 1_000);
+  const millis = safe % 1_000;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(
+    seconds,
+  ).padStart(2, '0')}.${String(millis).padStart(3, '0')}`;
+}
+
+export function detectExtensionFromMime(mimeType: string): 'mp4' | 'webm' {
+  return mimeType.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
+}
 
 export function detectNativeMp4Support(): string | null {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
@@ -94,21 +170,51 @@ export function isVideoExportSupported(): boolean {
   return (
     typeof document !== 'undefined' &&
     typeof MediaRecorder !== 'undefined' &&
+    typeof MediaStream !== 'undefined' &&
     typeof HTMLCanvasElement !== 'undefined' &&
     'captureStream' in HTMLCanvasElement.prototype
   );
 }
 
+function sanitizeShellFilename(name: string): string {
+  return name.replace(/["`$\r\n]/g, '').trim() || 'cancion-original.mp3';
+}
+
 /**
- * Generates an exact free/open-source ffmpeg command that converts a WebM file
- * to Instagram/TikTok-ready MP4 H.264 without altering audio pitch/speed.
+ * Generates an exact free/open-source ffmpeg command that converts the downloaded WebM
+ * into mobile-ready MP4 H.264 (+faststart, yuv420p, AAC 256k), strictly seeking the
+ * original song to `trimStartMs` and cutting to the exact `durationMs` with zero audio effects.
  */
-export function buildFfmpegMp4Command(baseName: string, audioName?: string): string {
+export function buildFfmpegMp4Command(
+  baseName: string,
+  optionsOrAudioName?: string | FfmpegCommandOptions,
+): string {
+  const opts: FfmpegCommandOptions =
+    typeof optionsOrAudioName === 'string'
+      ? { audioName: optionsOrAudioName }
+      : optionsOrAudioName ?? {};
+
   const safeBase = sanitizeFilename(baseName);
-  if (audioName) {
-    return `ffmpeg -i "${safeBase}.webm" -i "${audioName}" -map 0:v:0 -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 256k -shortest "${safeBase}.mp4"`;
+  const quality = opts.quality ?? '1080p';
+  const suffix =
+    opts.includeSubtitles === undefined
+      ? ''
+      : opts.includeSubtitles
+        ? `-${quality}-subtitulado`
+        : `-${quality}-limpio`;
+  const inputWebm = `${safeBase}${suffix}.webm`;
+  const outputMp4 = `${safeBase}${suffix}.mp4`;
+  const trimMs = Math.max(0, opts.trimStartMs ?? 0);
+  const fpsFlag = opts.fps ? ` -r ${opts.fps}` : '';
+  const durationFlag =
+    opts.durationMs && opts.durationMs > 0 ? ` -t ${(opts.durationMs / 1000).toFixed(3)}` : '';
+
+  if (opts.audioName) {
+    const safeAudio = sanitizeShellFilename(opts.audioName);
+    const ssFlag = trimMs > 0 ? ` -ss ${formatFfmpegTimestamp(trimMs)}` : '';
+    return `ffmpeg -i "${inputWebm}"${ssFlag} -i "${safeAudio}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p${fpsFlag} -c:a aac -b:a 256k${durationFlag} -shortest -movflags +faststart "${outputMp4}"`;
   }
-  return `ffmpeg -i "${safeBase}.webm" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 256k -movflags +faststart "${safeBase}.mp4"`;
+  return `ffmpeg -i "${inputWebm}" -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p${fpsFlag} -c:a aac -b:a 256k${durationFlag} -movflags +faststart "${outputMp4}"`;
 }
 
 export async function exportProjectToWebM(options: ExportVideoOptions): Promise<ExportVideoResult> {
@@ -132,6 +238,7 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
   const dimensions = quality === '1080p' ? ratioSpec.hd : ratioSpec.fast;
   const totalDurationMs = getTotalDurationMs(project.scenes);
   const fps = project.settings.fps;
+  const warnings: string[] = [];
 
   const canvas = document.createElement('canvas');
   canvas.width = dimensions.width;
@@ -158,7 +265,9 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
   const videoStream = canvas.captureStream(fps);
   let audioCtx: AudioContext | null = null;
   let audioSource: AudioBufferSourceNode | null = null;
-  let audioOffsetSec = 0;
+  let audioIncluded = false;
+  let audioStartSec = 0;
+  let audioPlayDurationSec: number | undefined;
 
   const combinedStream = new MediaStream();
   videoStream.getVideoTracks().forEach((track) => combinedStream.addTrack(track));
@@ -173,25 +282,68 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
         if (project.audio.customUrl) {
           onProgress?.(0.07, 'Preparando canción original sin modificaciones…');
           audioCtx = new AudioCtx();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
           const resp = await fetch(project.audio.customUrl);
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status} al leer la pista original`);
+          }
           const arr = await resp.arrayBuffer();
           const decoded = await audioCtx.decodeAudioData(arr);
+          const bounds = computeAudioTrimBounds(
+            decoded.duration,
+            project.audio.trimStartMs ?? 0,
+            totalDurationMs,
+          );
+          if (bounds.wasClamped) {
+            warnings.push(
+              `El inicio solicitado superaba la duración de la canción (${decoded.duration.toFixed(1)}s); se ajustó a ${bounds.startSec.toFixed(1)}s.`,
+            );
+          }
+          if (bounds.shouldLoop) {
+            warnings.push(
+              `El fragmento restante (${(decoded.duration - bounds.startSec).toFixed(1)}s) es más corto que el reel (${(totalDurationMs / 1000).toFixed(1)}s).`,
+            );
+          }
+
           const dest = audioCtx.createMediaStreamDestination();
           const gain = audioCtx.createGain();
+          // Strictly preserve original level (no fade unless user explicitly turned fadeOut on)
           gain.gain.value = project.audio.volume;
+          if (project.audio.fadeOut && totalDurationMs > 1600) {
+            gain.gain.setValueAtTime(project.audio.volume, audioCtx.currentTime);
+            gain.gain.setValueAtTime(
+              project.audio.volume,
+              audioCtx.currentTime + totalDurationMs / 1000 - 1,
+            );
+            gain.gain.linearRampToValueAtTime(
+              0.0001,
+              audioCtx.currentTime + totalDurationMs / 1000,
+            );
+          }
+
           audioSource = audioCtx.createBufferSource();
           audioSource.buffer = decoded;
           // STRICT: keep original song pitch, speed, vocals & instruments untouched
           audioSource.playbackRate.value = 1;
-          const requestedOffset = Math.max(0, (project.audio.trimStartMs ?? 0) / 1000);
-          audioOffsetSec = Math.min(Math.max(0, decoded.duration - 0.1), requestedOffset);
-          audioSource.loop = decoded.duration - audioOffsetSec < totalDurationMs / 1000;
+          audioSource.loop = bounds.shouldLoop;
+          if (bounds.shouldLoop) {
+            audioSource.loopStart = bounds.startSec;
+            audioSource.loopEnd = decoded.duration;
+          }
           audioSource.connect(gain);
           gain.connect(dest);
           dest.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+          audioStartSec = bounds.startSec;
+          audioPlayDurationSec = bounds.shouldLoop ? undefined : bounds.playDurationSec;
+          audioIncluded = true;
         } else if (project.audio.presetId !== 'none') {
           onProgress?.(0.07, 'Sintetizando música de fondo…');
           audioCtx = new AudioCtx();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
           const synthBuffer = await renderSynthBuffer(
             project.audio.presetId,
             Math.max(2, totalDurationMs / 1000 + 0.5),
@@ -215,19 +367,36 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
           audioSource.connect(gain);
           gain.connect(dest);
           dest.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+          audioIncluded = true;
         }
       }
-    } catch {
-      // Proceed silently with video-only if audio track fails to decode
+    } catch (err) {
+      if (project.audio.customUrl) {
+        warnings.push(
+          `No se pudo incrustar la pista de audio original en el navegador (${err instanceof Error ? err.message : 'error de decodificación'}). Usa el comando FFmpeg de abajo para unir el audio exacto.`,
+        );
+      }
     }
   }
 
   const format = pickSupportedVideoFormat(preferMp4);
-  const bitsPerSecond = quality === '1080p' ? 5_800_000 : 2_800_000;
-  const recorder = new MediaRecorder(combinedStream, {
+  const videoBitsPerSecond = quality === '1080p' ? 5_800_000 : 2_800_000;
+  const recorderOptions: MediaRecorderOptions = {
     mimeType: format.mimeType,
-    videoBitsPerSecond: bitsPerSecond,
-  });
+    videoBitsPerSecond,
+    ...(audioIncluded ? { audioBitsPerSecond: 192_000 } : {}),
+  };
+
+  let recorder: MediaRecorder;
+  try {
+    recorder = new MediaRecorder(combinedStream, recorderOptions);
+  } catch {
+    // Safari fallback when specific codec params are rejected at instantiation time
+    recorder = new MediaRecorder(combinedStream);
+  }
+
+  const actualMimeType = recorder.mimeType || format.mimeType;
+  const actualExtension = detectExtensionFromMime(actualMimeType);
   const chunks: BlobPart[] = [];
 
   recorder.ondataavailable = (event) => {
@@ -285,23 +454,30 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
       settled = true;
       signal?.removeEventListener('abort', handleAbort);
       cleanup();
-      const blob = new Blob(chunks, { type: format.mimeType });
+      const blob = new Blob(chunks, { type: actualMimeType });
       onProgress?.(1, '¡Video listo para descargar!');
       resolve({
         blob,
-        mimeType: format.mimeType,
-        extension: format.extension,
-        isNativeMp4: format.isNativeMp4,
+        mimeType: actualMimeType,
+        extension: actualExtension,
+        isNativeMp4: actualExtension === 'mp4',
         durationMs: totalDurationMs,
         width: dimensions.width,
         height: dimensions.height,
+        audioIncluded,
+        audioStartSec,
+        warnings,
       });
     };
 
     recorder.start(150);
     if (audioSource && audioCtx) {
       try {
-        audioSource.start(audioCtx.currentTime, audioOffsetSec);
+        if (typeof audioPlayDurationSec === 'number') {
+          audioSource.start(audioCtx.currentTime, audioStartSec, audioPlayDurationSec);
+        } else {
+          audioSource.start(audioCtx.currentTime, audioStartSec);
+        }
       } catch {
         // ignore
       }
@@ -327,6 +503,11 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
       );
 
       if (elapsed >= totalDurationMs) {
+        renderReelFrame(ctx, project, totalDurationMs, dimensions, cache, {
+          isExport: true,
+          showSafeZones: false,
+          includeSubtitles,
+        });
         if (recorder.state !== 'inactive') {
           recorder.stop();
         }

@@ -151,7 +151,8 @@ function drawMediaCover(
   drawW *= scaleFactor;
   drawH *= scaleFactor;
   const dx = (width - drawW) / 2;
-  const dy = (height - drawH) / 2;
+  // Upper-third bias when vertically cropping portrait photos keeps band members' heads framed
+  const dy = fit === 'cover' && drawH > height ? (height - drawH) * 0.28 : (height - drawH) / 2;
   ctx.drawImage(media, dx, dy, drawW, drawH);
 }
 
@@ -489,8 +490,14 @@ function drawSceneContent(
         style.captionPreset === 'neon' ? '#f8fafc' : 'rgba(255, 255, 255, 0.92)';
       captionLines.forEach((line) => {
         const lineY = cursorY + captionLineHeight / 2;
-        ctx.shadowColor = style.captionPreset === 'neon' ? style.accentColor : 'rgba(0,0,0,0.55)';
-        ctx.shadowBlur = style.captionPreset === 'neon' ? minDim * 0.025 : minDim * 0.014;
+        if (style.captionPreset === 'classic') {
+          ctx.lineWidth = Math.max(3, captionBaseSize * 0.11);
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = 'rgba(9, 9, 11, 0.9)';
+          ctx.strokeText(line, anchorX, lineY);
+        }
+        ctx.shadowColor = style.captionPreset === 'neon' ? style.accentColor : 'rgba(0,0,0,0.65)';
+        ctx.shadowBlur = style.captionPreset === 'neon' ? minDim * 0.025 : minDim * 0.016;
         ctx.fillText(line, anchorX, lineY);
         ctx.shadowBlur = 0;
         cursorY += captionLineHeight;
@@ -684,7 +691,9 @@ export async function renderCoverPngBlob(
       .filter((s) => s.background.kind === 'image' && s.background.mediaUrl)
       .map((s) => loadImageAsync(cache, s.background.mediaUrl!)),
   );
-  renderReelFrame(ctx, project, timeMs, dimensions, cache, {
+  const totalMs = Math.max(100, getTotalDurationMs(project.scenes));
+  const safeTimeMs = Math.max(0, Math.min(totalMs - 50, timeMs));
+  renderReelFrame(ctx, project, safeTimeMs, dimensions, cache, {
     isExport: true,
     showSafeZones: false,
     includeSubtitles,

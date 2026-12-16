@@ -567,22 +567,31 @@ export function LeftPanel({
             </button>
 
             {audio.customName && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-fuchsia-500/30 bg-fuchsia-500/10 px-3 py-2 text-xs">
-                <span className="truncate font-medium text-fuchsia-200">{audio.customName}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateAudio({
-                      customUrl: undefined,
-                      customName: undefined,
-                      customStoragePath: undefined,
-                    })
-                  }
-                  aria-label="Quitar pista personalizada"
-                  className="text-fuchsia-300 hover:text-white"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+              <div className="space-y-1.5 rounded-xl border border-fuchsia-500/30 bg-fuchsia-500/10 px-3 py-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-fuchsia-200">{audio.customName}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateAudio({
+                        customUrl: undefined,
+                        customName: undefined,
+                        customStoragePath: undefined,
+                        trimStartMs: 0,
+                      })
+                    }
+                    aria-label="Quitar pista personalizada"
+                    className="text-fuchsia-300 hover:text-white"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {(audio.trimStartMs ?? 0) > 0 && (
+                  <div className="font-mono text-[10px] text-fuchsia-200/80">
+                    Inicio del tramo: {Math.floor((audio.trimStartMs ?? 0) / 60000)}:
+                    {String(Math.floor(((audio.trimStartMs ?? 0) % 60000) / 1000)).padStart(2, '0')}
+                  </div>
+                )}
               </div>
             )}
 
@@ -634,6 +643,7 @@ export function LeftPanel({
                           presetId: preset.id,
                           customUrl: undefined,
                           customName: undefined,
+                          trimStartMs: 0,
                           muted: false,
                         })
                       }

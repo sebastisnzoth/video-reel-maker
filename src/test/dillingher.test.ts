@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDillingherReelProject,
+  DILLINGHER_PALETTES,
   generateDillingherSocialPack,
   type BandReferencePhoto,
 } from '../constants/dillingher';
@@ -9,8 +10,15 @@ import {
   buildBeatSyncedCuts,
   findBestSegment,
 } from '../lib/audioAnalyzer';
-import { buildFfmpegMp4Command, pickSupportedVideoFormat } from '../lib/videoExporter';
+import {
+  buildFfmpegMp4Command,
+  computeAudioTrimBounds,
+  detectExtensionFromMime,
+  formatFfmpegTimestamp,
+  pickSupportedVideoFormat,
+} from '../lib/videoExporter';
 import { getTotalDurationMs } from '../lib/timeline';
+import { reelProjectSchema } from '../types/reel';
 
 function makeSyntheticTrack(durationSec: number, sampleRate = 8000): Float32Array {
   const len = durationSec * sampleRate;
@@ -19,7 +27,6 @@ function makeSyntheticTrack(durationSec: number, sampleRate = 8000): Float32Arra
 
   for (let i = 0; i < len; i += 1) {
     const sec = i / sampleRate;
-    // Quiet intro (0-20s), loud chorus (20-40s), quiet outro (40-60s)
     const sectionGain = sec >= 20 && sec < 40 ? 0.95 : 0.18;
     const posInBeat = i % beatPeriodSamples;
     const pulse = posInBeat < sampleRate * 0.08 ? Math.exp(-posInBeat / (sampleRate * 0.03)) : 0.08;
@@ -27,6 +34,39 @@ function makeSyntheticTrack(durationSec: number, sampleRate = 8000): Float32Arra
   }
   return samples;
 }
+
+/** Models "Cada vez que te veo — DILLINGHER" (3:38 = 218s) with dynamic song structure. */
+function makeCadaVezQueTeVeoTrack(sampleRate = 4000, compressed = false): Float32Array {
+  const durationSec = 218;
+  const len = durationSec * sampleRate;
+  const samples = new Float32Array(len);
+  const beatPeriod = Math.round(sampleRate * (60 / 128)); // 128 BPM rock pulse
+
+  for (let i = 0; i < len; i += 1) {
+    const sec = i / sampleRate;
+    // Intro 0-35s, Verse 35-80s, Peak Chorus 80-145s, Bridge 145-175s, Final Chorus 175-205s, Outro 205-218s
+    let gain = 0.25;
+    if (sec >= 35 && sec < 80) gain = 0.58;
+    else if (sec >= 80 && sec < 145) gain = 0.98;
+    else if (sec >= 145 && sec < 175) gain = 0.45;
+    else if (sec >= 175 && sec < 205) gain = 0.9;
+    else if (sec >= 205) gain = 0.2;
+
+    const pos = i % beatPeriod;
+    const floor = compressed ? 0.72 : 0.12;
+    const pulse = pos < sampleRate * 0.07 ? Math.exp(-pos / (sampleRate * 0.03)) : floor;
+    const s = gain * pulse * Math.sin((2 * Math.PI * 110 * i) / sampleRate);
+    samples[i] = compressed ? Math.tanh(s * 2.1) : s;
+  }
+  return samples;
+}
+
+const BAND_PHOTOS: BandReferencePhoto[] = [
+  { id: 'p1', url: 'https://example.com/voz.jpg', name: 'voz.jpg', role: 'Voz' },
+  { id: 'p2', url: 'https://example.com/guitarra.jpg', name: 'guitarra.jpg', role: 'Guitarra' },
+  { id: 'p3', url: 'https://example.com/bajo.jpg', name: 'bajo.jpg', role: 'Bajo' },
+  { id: 'p4', url: 'https://example.com/bateria.jpg', name: 'bateria.jpg', role: 'Batería' },
+];
 
 describe('DILLINGHER audio analyzer & beat-sync engine', () => {
   it('detects beats and estimates BPM near 120 BPM on a synthetic pulse track', () => {
@@ -41,12 +81,19 @@ describe('DILLINGHER audio analyzer & beat-sync engine', () => {
     expect(analysis.bpm!).toBeLessThanOrEqual(128);
   });
 
+  it('detects beats on heavily compressed rock masters (fallback threshold)', () => {
+    const compressed = makeCadaVezQueTeVeoTrack(4000, true);
+    const analysis = analyzeChannelSamples(compressed, 4000);
+
+    expect(analysis.durationMs).toBe(218000);
+    expect(analysis.beatTimesMs.length).toBeGreaterThan(120);
+  });
+
   it('finds the high-energy chorus window automatically', () => {
     const samples = makeSyntheticTrack(60, 8000);
     const analysis = analyzeChannelSamples(samples, 8000);
     const best = findBestSegment(analysis, 15000);
 
-    // Chorus sits between 20s and 40s
     expect(best.startMs).toBeGreaterThanOrEqual(18000);
     expect(best.startMs).toBeLessThanOrEqual(27000);
     expect(best.durationMs).toBe(15000);
@@ -66,57 +113,146 @@ describe('DILLINGHER audio analyzer & beat-sync engine', () => {
   );
 });
 
-describe('DILLINGHER reel project builder & deliverables', () => {
-  it('keeps original audio strictly untouched and applies band member photo references', () => {
-    const samples = makeSyntheticTrack(45, 8000);
-    const analysis = analyzeChannelSamples(samples, 8000);
-    const photos: BandReferencePhoto[] = [
-      { id: 'p1', url: 'https://example.com/voz.jpg', name: 'voz.jpg', role: 'Voz' },
-      { id: 'p2', url: 'https://example.com/guitarra.jpg', name: 'guitarra.jpg', role: 'Guitarra' },
-    ];
-
-    const project = buildDillingherReelProject({
-      songTitle: 'Esquina Sur',
-      audioUrl: 'blob:original-song',
-      audioName: 'esquina-sur.mp3',
-      trimStartMs: 12000,
-      durationSec: 15,
-      analysis,
-      photos,
-      lyrics: 'Luces rojas en la avenida\nTu voz rompe la madrugada\nNunca nos fuimos de acá',
-      paletteId: 'nocturno',
+describe('Cada vez que te veo — DILLINGHER (3:38) end-to-end audit', () => {
+  it('verifies trimStartMs bounds at 0s, 45s, chorus peak, near-end loop, and clamp', () => {
+    expect(computeAudioTrimBounds(218, 0, 12000)).toEqual({
+      startSec: 0,
+      endSec: 12,
+      playDurationSec: 12,
+      shouldLoop: false,
+      wasClamped: false,
     });
-
-    expect(project.aspectRatio).toBe('9:16');
-    expect(project.audio.presetId).toBe('none');
-    expect(project.audio.trimStartMs).toBe(12000);
-    expect(project.audio.volume).toBe(1);
-    expect(project.audio.fadeOut).toBe(false);
-    expect(project.audio.customUrl).toBe('blob:original-song');
-    expect(getTotalDurationMs(project.scenes)).toBe(15000);
-    expect(project.settings.brandHandle).toBe('DILLINGHER');
-
-    // Member photos must be used across scenes as real image backgrounds
-    expect(project.scenes.every((s) => s.background.kind === 'image')).toBe(true);
-    expect(project.scenes[0].background.mediaUrl).toBe('https://example.com/voz.jpg');
-    expect(project.scenes[1].background.mediaUrl).toBe('https://example.com/guitarra.jpg');
-    expect(project.scenes.some((s) => s.caption.includes('Luces rojas'))).toBe(true);
+    expect(computeAudioTrimBounds(218, 45000, 30000)).toEqual({
+      startSec: 45,
+      endSec: 75,
+      playDurationSec: 30,
+      shouldLoop: false,
+      wasClamped: false,
+    });
+    expect(computeAudioTrimBounds(218, 92000, 60000)).toEqual({
+      startSec: 92,
+      endSec: 152,
+      playDurationSec: 60,
+      shouldLoop: false,
+      wasClamped: false,
+    });
+    expect(computeAudioTrimBounds(218, 200000, 30000)).toMatchObject({
+      startSec: 200,
+      shouldLoop: true,
+      wasClamped: false,
+    });
+    expect(computeAudioTrimBounds(218, 250000, 30000)).toMatchObject({
+      startSec: 217.9,
+      wasClamped: true,
+    });
   });
 
-  it('builds social copy with Argentine rock hashtags and free ffmpeg MP4 command', () => {
-    const pack = generateDillingherSocialPack('Esquina Sur', 30, 'Luces rojas en la avenida');
-    expect(pack.description).toContain('DILLINGHER');
-    expect(pack.description).toContain('Esquina Sur');
-    expect(pack.hashtags).toContain('#Dillingher');
-    expect(pack.hashtags).toContain('#RockArgentino');
+  it('builds exact 12s, 30s, and 60s reels from 0s, 45s, and best chorus preserving audio & Zod schema', () => {
+    const samples = makeCadaVezQueTeVeoTrack(4000, false);
+    const analysis = analyzeChannelSamples(samples, 4000);
+    const best = findBestSegment(analysis, 30000);
 
-    const cmd = buildFfmpegMp4Command('DILLINGHER · Esquina Sur (30s)', 'esquina-sur.mp3');
-    expect(cmd).toContain('ffmpeg');
-    expect(cmd).toContain('-c:v libx264');
-    expect(cmd).toContain('-i "esquina-sur.mp3"');
-    expect(cmd).toContain('-map 1:a:0');
+    // Peak chorus is between 80s and 145s
+    expect(best.startMs).toBeGreaterThanOrEqual(78000);
+    expect(best.startMs).toBeLessThanOrEqual(118000);
+
+    const scenarios: Array<{ startMs: number; sec: 12 | 30 | 60 }> = [
+      { startMs: 0, sec: 12 },
+      { startMs: 45000, sec: 30 },
+      { startMs: best.startMs, sec: 60 },
+    ];
+
+    for (const s of scenarios) {
+      const project = buildDillingherReelProject({
+        songTitle: 'Cada vez que te veo',
+        audioUrl: 'blob:cada-vez-que-te-veo',
+        audioName: 'cada-vez-que-te-veo.mp3',
+        trimStartMs: s.startMs,
+        durationSec: s.sec,
+        analysis,
+        photos: BAND_PHOTOS,
+        lyrics: 'Cada vez que te veo\nEn la esquina del barrio\nLa guitarra no calla\nHasta que salga el sol',
+        paletteId: 'nocturno',
+      });
+
+      const parsed = reelProjectSchema.safeParse(project);
+      expect(parsed.success).toBe(true);
+      expect(project.aspectRatio).toBe('9:16');
+      expect(project.audio.presetId).toBe('none');
+      expect(project.audio.trimStartMs).toBe(s.startMs);
+      expect(project.audio.volume).toBe(1);
+      expect(project.audio.fadeOut).toBe(false);
+      expect(getTotalDurationMs(project.scenes)).toBe(s.sec * 1000);
+      expect(project.scenes.every((sc) => sc.background.kind === 'image')).toBe(true);
+      expect(project.scenes[0].background.mediaName).toContain('Voz');
+      expect(project.scenes[1].background.mediaName).toContain('Guitarra');
+      expect(project.scenes[2].background.mediaName).toContain('Bajo');
+      expect(project.scenes[3].background.mediaName).toContain('Batería');
+    }
+  });
+
+  it('preserves all 4 DILLINGHER palettes and builds accurate FFmpeg commands with -ss trimStartMs', () => {
+    expect(DILLINGHER_PALETTES.map((p) => p.id)).toEqual([
+      'nocturno',
+      'farol',
+      'asfalto',
+      'escenario',
+    ]);
+
+    expect(formatFfmpegTimestamp(0)).toBe('00:00:00.000');
+    expect(formatFfmpegTimestamp(45000)).toBe('00:00:45.000');
+    expect(formatFfmpegTimestamp(125450)).toBe('00:02:05.450');
+
+    const cmdSub = buildFfmpegMp4Command('DILLINGHER · Cada vez que te veo (30s)', {
+      audioName: 'cada-vez-que-te-veo.mp3',
+      trimStartMs: 45000,
+      durationMs: 30000,
+      quality: '1080p',
+      includeSubtitles: true,
+      fps: 30,
+    });
+    expect(cmdSub).toContain('-ss 00:00:45.000 -i "cada-vez-que-te-veo.mp3"');
+    expect(cmdSub).toContain('-t 30.000');
+    expect(cmdSub).toContain('dillingher-cada-vez-que-te-veo-30s-1080p-subtitulado.webm');
+    expect(cmdSub).toContain('dillingher-cada-vez-que-te-veo-30s-1080p-subtitulado.mp4');
+    expect(cmdSub).toContain('-c:v libx264');
+    expect(cmdSub).toContain('-pix_fmt yuv420p');
+    expect(cmdSub).toContain('-c:a aac -b:a 256k');
+    expect(cmdSub).toContain('-movflags +faststart');
+    expect(cmdSub).not.toContain('-af');
+
+    const cmdClean = buildFfmpegMp4Command('DILLINGHER · Cada vez que te veo (60s)', {
+      audioName: 'bad"name$(x).mp3',
+      trimStartMs: 92000,
+      durationMs: 60000,
+      quality: '1080p',
+      includeSubtitles: false,
+      fps: 30,
+    });
+    expect(cmdClean).toContain('-ss 00:01:32.000');
+    expect(cmdClean).toContain('-t 60.000');
+    expect(cmdClean).toContain('-1080p-limpio.webm');
+    expect(cmdClean).not.toContain('$(');
+    expect(cmdClean).not.toContain('bad"name');
+  });
+
+  it('never mislabels WebM containers as MP4 and creates valid social pack', () => {
+    expect(detectExtensionFromMime('video/mp4;codecs=avc1.42E01E,mp4a.40.2')).toBe('mp4');
+    expect(detectExtensionFromMime('video/webm;codecs=vp9,opus')).toBe('webm');
+    expect(detectExtensionFromMime('video/webm')).toBe('webm');
+    expect(detectExtensionFromMime('')).toBe('webm');
 
     const fmt = pickSupportedVideoFormat(true);
     expect(['mp4', 'webm']).toContain(fmt.extension);
+
+    const pack = generateDillingherSocialPack(
+      'Cada vez que te veo',
+      30,
+      'Cada vez que te veo en la esquina del barrio',
+    );
+    expect(pack.description).toContain('DILLINGHER');
+    expect(pack.description).toContain('Cada vez que te veo');
+    expect(pack.hashtags).toContain('#Dillingher');
+    expect(pack.hashtags).toContain('#RockArgentino');
   });
 });

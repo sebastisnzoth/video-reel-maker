@@ -46,31 +46,55 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
   const [progress, setProgress] = useState(0);
   const [statusLabel, setStatusLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [copiedFfmpeg, setCopiedFfmpeg] = useState(false);
   const [copiedSocial, setCopiedSocial] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const spec = ASPECT_RATIO_OPTIONS[project.aspectRatio];
   const dims = quality === '1080p' ? spec.hd : spec.fast;
-  const totalSec = (getTotalDurationMs(project.scenes) / 1000).toFixed(1);
+  const totalDurationMs = getTotalDurationMs(project.scenes);
+  const totalSec = (totalDurationMs / 1000).toFixed(1);
+  const trimStartMs = Math.max(0, project.audio.trimStartMs ?? 0);
+  const formatClock = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
   const supported = isVideoExportSupported();
   const nativeMp4Mime = useMemo(() => detectNativeMp4Support(), []);
   const ffmpegCmd = useMemo(
-    () => buildFfmpegMp4Command(project.title, project.audio.customName),
-    [project.title, project.audio.customName],
+    () =>
+      buildFfmpegMp4Command(project.title, {
+        audioName: project.audio.customName,
+        trimStartMs,
+        durationMs: totalDurationMs,
+        quality,
+        includeSubtitles,
+        fps: project.settings.fps,
+      }),
+    [
+      project.title,
+      project.audio.customName,
+      trimStartMs,
+      totalDurationMs,
+      quality,
+      includeSubtitles,
+      project.settings.fps,
+    ],
   );
   const socialPack = useMemo(
     () =>
       generateDillingherSocialPack(
         project.title.replace(/^DILLINGHER\s*·\s*/i, '').replace(/\(\d+s\)$/i, ''),
-        Math.round(getTotalDurationMs(project.scenes) / 1000),
+        Math.round(totalDurationMs / 1000),
         project.scenes.map((s) => s.caption).filter(Boolean).join('\n'),
       ),
-    [project.title, project.scenes],
+    [project.title, project.scenes, totalDurationMs],
   );
 
   const handleVideoExport = async (withSubtitles: boolean) => {
     setErrorMsg(null);
+    setWarnings([]);
     setIncludeSubtitles(withSubtitles);
     setExporting(true);
     setProgress(0.02);
@@ -91,11 +115,14 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
           setStatusLabel(label);
         },
       });
+      if (result.warnings.length > 0) {
+        setWarnings(result.warnings);
+      }
       const suffix = withSubtitles ? 'subtitulado' : 'limpio';
       const filename = `${sanitizeFilename(project.title)}-${quality}-${suffix}.${result.extension}`;
       triggerDownload(result.blob, filename);
       onNotify(
-        'success',
+        result.warnings.length > 0 ? 'info' : 'success',
         `Video ${result.isNativeMp4 ? 'MP4 H.264' : 'WebM HD'} (${suffix}) descargado (${(result.blob.size / (1024 * 1024)).toFixed(1)} MB).`,
       );
     } catch (err) {
@@ -114,7 +141,9 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
   const handleDownloadCover = async () => {
     setExportingCover(true);
     try {
-      const blob = await renderCoverPngBlob(project, spec.hd, 450, true);
+      const firstSceneDur = project.scenes[0]?.durationMs ?? 2000;
+      const coverTimeMs = Math.min(900, Math.round(firstSceneDur * 0.6));
+      const blob = await renderCoverPngBlob(project, spec.hd, coverTimeMs, true);
       triggerDownload(blob, `${sanitizeFilename(project.title)}-portada-${spec.hd.width}x${spec.hd.height}.png`);
       onNotify('success', `Portada ${spec.hd.width}×${spec.hd.height} PNG descargada.`);
     } catch (err) {
@@ -225,7 +254,11 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
                   }`}
                 >
                   <div className="text-sm font-semibold">
-                    {q === '1080p' ? 'WebM HD 1080p' : 'Rápido 720p'}
+                    {q === '1080p'
+                      ? nativeMp4Mime
+                        ? 'MP4 H.264 1080p'
+                        : 'WebM HD 1080p'
+                      : 'Rápido 720p'}
                   </div>
                   <div className="mt-0.5 text-[11px] opacity-80">
                     {d.width}×{d.height} · {project.settings.fps} fps
@@ -247,6 +280,28 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
               className="h-4 w-4 accent-violet-500"
             />
           </label>
+
+          {project.audio.customName && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+              <span className="truncate font-medium">
+                {project.audio.customName}
+              </span>
+              <span className="font-mono text-[10px] text-emerald-100">
+                Tramo exacto: {formatClock(trimStartMs)} – {formatClock(trimStartMs + totalDurationMs)} ({totalSec}s)
+              </span>
+            </div>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="mt-3 space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              {warnings.map((w, i) => (
+                <div key={i} className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {!supported && (
             <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
@@ -316,23 +371,44 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
 
           {!nativeMp4Mime && (
             <div className="mt-3 rounded-xl border border-white/10 bg-black/40 p-3 text-[11px] text-zinc-400">
-              <div className="mb-1.5 flex items-center justify-between gap-2 text-zinc-200">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-zinc-200">
                 <span className="flex items-center gap-1.5 font-semibold">
                   <Terminal className="h-3.5 w-3.5 text-amber-400" />
                   Convertir WebM a MP4 H.264 gratis (ffmpeg local)
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyText(ffmpegCmd, 'ffmpeg')}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-semibold hover:bg-white/10"
-                >
-                  {copiedFfmpeg ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                  {copiedFfmpeg ? 'Copiado' : 'Copiar'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIncludeSubtitles(true)}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                      includeSubtitles ? 'bg-violet-600 text-white' : 'border border-white/10 text-zinc-400'
+                    }`}
+                  >
+                    Subtitulado
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncludeSubtitles(false)}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                      !includeSubtitles ? 'bg-emerald-600 text-white' : 'border border-white/10 text-zinc-400'
+                    }`}
+                  >
+                    Limpio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(ffmpegCmd, 'ffmpeg')}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-semibold hover:bg-white/10"
+                  >
+                    {copiedFfmpeg ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {copiedFfmpeg ? 'Copiado' : 'Copiar'}
+                  </button>
+                </div>
               </div>
               <p className="mb-1 text-[10px] leading-relaxed text-zinc-500">
-                Este navegador exporta WebM HD (VP9/VP8). Para convertir a MP4 H.264 listo para
-                Reels/TikTok manteniendo el audio original intacto, corré este comando gratuito:
+                Este navegador exporta WebM HD (VP9/VP8). Para convertir a MP4 H.264 (+faststart,
+                yuv420p, AAC 256k) compatible con iOS/Android/Reels conservando el tramo exacto desde{' '}
+                <strong className="text-zinc-300">{formatClock(trimStartMs)}</strong>:
               </p>
               <code className="block overflow-x-auto rounded-lg bg-zinc-950 px-2.5 py-1.5 font-mono text-[10px] text-zinc-300">
                 {ffmpegCmd}
@@ -354,7 +430,7 @@ export function ExportModal({ open, project, onClose, onNotify }: ExportModalPro
             ) : (
               <ImageDown className="h-4 w-4 text-red-400" />
             )}
-            Portada PNG
+            <span>Portada {spec.hd.width}×{spec.hd.height}</span>
           </button>
           <button
             type="button"

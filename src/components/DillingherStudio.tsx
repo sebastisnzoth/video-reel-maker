@@ -339,7 +339,7 @@ export function DillingherStudio({ userId, onCreateProject, onNotify }: Dillingh
                 <input
                   ref={audioInputRef}
                   type="file"
-                  accept="audio/*"
+                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac,.flac"
                   onChange={handleAudioInput}
                   className="hidden"
                 />
@@ -413,7 +413,7 @@ export function DillingherStudio({ userId, onCreateProject, onNotify }: Dillingh
                       Tramo más intenso
                     </button>
                   </div>
-                  {maxTrimStartMs > 0 && (
+                  {maxTrimStartMs > 0 ? (
                     <input
                       type="range"
                       aria-label="Inicio del tramo musical"
@@ -424,7 +424,12 @@ export function DillingherStudio({ userId, onCreateProject, onNotify }: Dillingh
                       onChange={(e) => setTrimStartMs(Number(e.target.value))}
                       className="h-1.5 w-full cursor-pointer accent-red-500"
                     />
-                  )}
+                  ) : analysis.durationMs < targetMs ? (
+                    <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                      La canción ({formatClock(analysis.durationMs)}) es más corta que {durationSec}s: se
+                      repetirá desde el inicio elegido si exportás {durationSec}s.
+                    </p>
+                  ) : null}
                 </div>
               )}
             </div>
