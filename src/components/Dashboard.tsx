@@ -189,10 +189,15 @@ export function Dashboard({
           <div className="pointer-events-none absolute -bottom-24 left-1/3 h-64 w-64 rounded-full bg-rose-500/15 blur-3xl" />
           <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-center">
             <div className="max-w-2xl">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-[11px] font-semibold text-violet-300">
-                <Sparkles className="h-3 w-3" />
-                Renderizado 100% en el navegador · Sincronización Neon Postgres
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-[11px] font-semibold text-violet-300">
+                  <Sparkles className="h-3 w-3" />
+                  Renderizado 100% en el navegador · Sincronización Neon Postgres
+                </span>
+                <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-300">
+                  Modo gratis activo · USD 0
+                </span>
+              </div>
               <h1 className="mt-4 font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
                 Crea reels verticales listos para publicar en minutos
               </h1>

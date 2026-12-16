@@ -36,6 +36,10 @@ export const textAlignSchema = z.enum(['left', 'center', 'right']);
 export const backgroundKindSchema = z.enum(['gradient', 'solid', 'image', 'video']);
 export const audioPresetSchema = z.enum(['none', 'lofi', 'energetic', 'ambient', 'pop', 'cinematic']);
 
+export type KenBurnsMode = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
+
+export const kenBurnsModeSchema = z.enum(['zoom-in', 'zoom-out', 'pan-left', 'pan-right']);
+
 export const sceneBackgroundSchema = z.object({
   kind: backgroundKindSchema,
   primaryColor: z.string().min(4).max(32),
@@ -47,6 +51,7 @@ export const sceneBackgroundSchema = z.object({
   overlayOpacity: z.number().min(0).max(0.9).default(0.32),
   blur: z.number().min(0).max(20).default(0),
   kenBurns: z.boolean().default(true),
+  kenBurnsMode: kenBurnsModeSchema.optional(),
   fit: z.enum(['cover', 'contain']).default('cover'),
   showPattern: z.boolean().default(true),
 });

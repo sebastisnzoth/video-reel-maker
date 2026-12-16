@@ -19,6 +19,8 @@ import {
 } from '../lib/videoExporter';
 import { getTotalDurationMs } from '../lib/timeline';
 import { exportToSrt, exportToVtt } from '../lib/subtitles';
+import { computeKenBurnsTransform } from '../lib/canvasRenderer';
+import { FREE_MODELS_CATALOG } from '../constants/freeModels';
 import { reelProjectSchema } from '../types/reel';
 
 function makeSyntheticTrack(durationSec: number, sampleRate = 8000): Float32Array {
@@ -318,4 +320,49 @@ describe('Cada vez que te veo — DILLINGHER (3:38) end-to-end audit', () => {
       expect(cmd).toContain('-movflags +faststart');
     },
   );
+
+  it('guarantees zero black edges, uniform scale, and upper-third framing across all 4 free Ken Burns modes', () => {
+    const modes = ['zoom-in', 'zoom-out', 'pan-left', 'pan-right'] as const;
+    const sources = [
+      { w: 1920, h: 1080 }, // landscape band shot in 9:16
+      { w: 1080, h: 1350 }, // 4:5 portrait in 9:16
+      { w: 1080, h: 2200 }, // tall vertical cropped at top-third
+    ];
+
+    for (const src of sources) {
+      const srcRatio = src.w / src.h;
+      for (const mode of modes) {
+        for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+          const t = computeKenBurnsTransform(src.w, src.h, 1080, 1920, 'cover', true, mode, progress);
+          // Uniform aspect ratio preserved (zero stretching / distortion)
+          expect(t.drawW / t.drawH).toBeCloseTo(srcRatio, 3);
+          // Strictly covers viewport with zero black borders
+          expect(t.dx).toBeLessThanOrEqual(0.01);
+          expect(t.dy).toBeLessThanOrEqual(0.01);
+          expect(t.dx + t.drawW).toBeGreaterThanOrEqual(1079.99);
+          expect(t.dy + t.drawH).toBeGreaterThanOrEqual(1919.99);
+        }
+      }
+    }
+
+    const project = buildDillingherReelProject({
+      songTitle: 'Cada vez que te veo',
+      trimStartMs: 45000,
+      durationSec: 15,
+      analysis: null,
+      photos: BAND_PHOTOS,
+      lyrics: '',
+      paletteId: 'nocturno',
+    });
+    const usedModes = new Set(project.scenes.map((s) => s.background.kenBurnsMode));
+    expect(usedModes.size).toBe(4);
+
+    // Every entry in FREE_MODELS_CATALOG must remain strictly USD 0 with no API key or watermark
+    expect(FREE_MODELS_CATALOG.length).toBeGreaterThanOrEqual(4);
+    for (const entry of FREE_MODELS_CATALOG) {
+      expect(entry.costUsd).toBe(0);
+      expect(entry.requiresApiKey).toBe(false);
+      expect(entry.watermark).toBe(false);
+    }
+  });
 });

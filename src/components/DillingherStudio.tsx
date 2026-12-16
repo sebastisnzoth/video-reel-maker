@@ -33,6 +33,7 @@ import {
   type DillingherPaletteId,
   type MemberRole,
 } from '../constants/dillingher';
+import { BUILTIN_FREE_ENGINES, OPTIONAL_LOCAL_TOOLS } from '../constants/freeModels';
 import { MAX_UPLOAD_BYTES } from '../constants/presets';
 import { createId } from '../constants/templates';
 import {
@@ -711,9 +712,42 @@ export function DillingherStudio({ userId, onCreateProject, onNotify }: Dillingh
                 Armar y abrir Exportador (video con/sin subtítulos + portada)
               </button>
               <p className="text-center text-[11px] leading-snug text-zinc-500">
-                100% gratis en tu navegador · Sin marcas externas · Luego podés animar fotos con
-                Agnes Video 2.5 abajo si tenés API key propia.
+                100% gratis (USD 0) · Sin API keys ni marcas de agua · Ken Burns de 4 movimientos
+                integrado sobre tus fotos reales.
               </p>
+
+              <div className="rounded-2xl border border-emerald-500/20 bg-emerald-950/20 p-3 text-[11px]">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-300">
+                    Motores gratis activos (USD 0)
+                  </span>
+                  <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                    Sin créditos
+                  </span>
+                </div>
+                <ul className="space-y-1 text-zinc-300">
+                  {BUILTIN_FREE_ENGINES.map((engine) => (
+                    <li key={engine.id} className="flex items-start gap-1.5">
+                      <Check className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" />
+                      <span>
+                        <strong className="text-zinc-100">{engine.name}</strong> — {engine.summary}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <details className="mt-2 border-t border-white/10 pt-2 text-zinc-400">
+                  <summary className="cursor-pointer font-medium text-zinc-300 hover:text-white">
+                    Ver herramientas gratis opcionales para PC ({OPTIONAL_LOCAL_TOOLS.length})
+                  </summary>
+                  <ul className="mt-1.5 space-y-1">
+                    {OPTIONAL_LOCAL_TOOLS.map((tool) => (
+                      <li key={tool.id}>
+                        <strong className="text-zinc-200">{tool.name}:</strong> {tool.summary}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </div>
             </div>
           </div>
         </div>

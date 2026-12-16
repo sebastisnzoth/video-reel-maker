@@ -1,4 +1,4 @@
-import type { Dimensions, ReelProject, ReelScene } from '../types/reel';
+import type { Dimensions, KenBurnsMode, ReelProject, ReelScene } from '../types/reel';
 import { getActiveWordIndex } from './subtitles';
 import { getActiveSceneAt, getTotalDurationMs } from './timeline';
 
@@ -115,6 +115,83 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+export interface KenBurnsTransform {
+  dx: number;
+  dy: number;
+  drawW: number;
+  drawH: number;
+  scaleFactor: number;
+}
+
+/**
+ * Pure helper computing uniform aspect-preserving Ken Burns geometry.
+ * Clamps horizontal pan strictly inside bleed bounds so cover frames never reveal black borders,
+ * and biases vertical crop slightly upward (0.28) to keep band members' heads framed.
+ */
+export function computeKenBurnsTransform(
+  naturalW: number,
+  naturalH: number,
+  width: number,
+  height: number,
+  fit: 'cover' | 'contain',
+  enabled: boolean,
+  mode: KenBurnsMode = 'zoom-in',
+  progress = 0,
+): KenBurnsTransform {
+  const p = Math.max(0, Math.min(1, progress));
+  // Smooth ease-in-out cosine curve for organic camera feel
+  const eased = 0.5 - Math.cos(p * Math.PI) / 2;
+
+  const mediaRatio = naturalW / Math.max(1, naturalH);
+  const canvasRatio = width / Math.max(1, height);
+  let baseW = width;
+  let baseH = height;
+
+  if (fit === 'cover') {
+    if (mediaRatio > canvasRatio) {
+      baseH = height;
+      baseW = height * mediaRatio;
+    } else {
+      baseW = width;
+      baseH = width / mediaRatio;
+    }
+  } else {
+    if (mediaRatio > canvasRatio) {
+      baseW = width;
+      baseH = width / mediaRatio;
+    } else {
+      baseH = height;
+      baseW = height * mediaRatio;
+    }
+  }
+
+  let scaleFactor = 1;
+  let panFactorX = 0; // -1..+1 fraction of available horizontal bleed
+
+  if (enabled) {
+    if (mode === 'zoom-in') {
+      scaleFactor = 1 + eased * 0.09;
+    } else if (mode === 'zoom-out') {
+      scaleFactor = 1.09 - eased * 0.09;
+    } else if (mode === 'pan-left') {
+      scaleFactor = 1.1;
+      panFactorX = 1 - eased * 2;
+    } else if (mode === 'pan-right') {
+      scaleFactor = 1.1;
+      panFactorX = -1 + eased * 2;
+    }
+  }
+
+  const drawW = baseW * scaleFactor;
+  const drawH = baseH * scaleFactor;
+  const maxPanX = Math.max(0, (drawW - width) / 2);
+  const rawPanX = fit === 'cover' ? panFactorX * maxPanX : 0;
+  const dx = (width - drawW) / 2 + Math.max(-maxPanX, Math.min(maxPanX, rawPanX));
+  const dy = fit === 'cover' && drawH > height ? (height - drawH) * 0.28 : (height - drawH) / 2;
+
+  return { dx, dy, drawW, drawH, scaleFactor };
+}
+
 function drawMediaCover(
   ctx: CanvasRenderingContext2D,
   media: HTMLImageElement | HTMLVideoElement,
@@ -123,36 +200,20 @@ function drawMediaCover(
   width: number,
   height: number,
   fit: 'cover' | 'contain',
-  scaleFactor: number,
+  kenBurns: boolean,
+  kenBurnsMode: KenBurnsMode,
+  progress: number,
 ): void {
-  const mediaRatio = naturalW / Math.max(1, naturalH);
-  const canvasRatio = width / Math.max(1, height);
-  let drawW = width;
-  let drawH = height;
-
-  if (fit === 'cover') {
-    if (mediaRatio > canvasRatio) {
-      drawH = height;
-      drawW = height * mediaRatio;
-    } else {
-      drawW = width;
-      drawH = width / mediaRatio;
-    }
-  } else {
-    if (mediaRatio > canvasRatio) {
-      drawW = width;
-      drawH = width / mediaRatio;
-    } else {
-      drawH = height;
-      drawW = height * mediaRatio;
-    }
-  }
-
-  drawW *= scaleFactor;
-  drawH *= scaleFactor;
-  const dx = (width - drawW) / 2;
-  // Upper-third bias when vertically cropping portrait photos keeps band members' heads framed
-  const dy = fit === 'cover' && drawH > height ? (height - drawH) * 0.28 : (height - drawH) / 2;
+  const { dx, dy, drawW, drawH } = computeKenBurnsTransform(
+    naturalW,
+    naturalH,
+    width,
+    height,
+    fit,
+    kenBurns,
+    kenBurnsMode,
+    progress,
+  );
   ctx.drawImage(media, dx, dy, drawW, drawH);
 }
 
@@ -166,7 +227,7 @@ function drawSceneBackground(
   videoSyncMs?: number,
 ): void {
   const { background } = scene;
-  const scaleFactor = background.kenBurns ? 1 + progress * 0.08 : 1;
+  const kenBurnsMode: KenBurnsMode = background.kenBurnsMode ?? 'zoom-in';
 
   // Base gradient / solid layer
   if (background.kind === 'solid') {
@@ -224,7 +285,18 @@ function drawSceneBackground(
       if (background.blur > 0) {
         ctx.filter = `blur(${background.blur}px)`;
       }
-      drawMediaCover(ctx, img, img.naturalWidth, img.naturalHeight, width, height, background.fit, scaleFactor);
+      drawMediaCover(
+        ctx,
+        img,
+        img.naturalWidth,
+        img.naturalHeight,
+        width,
+        height,
+        background.fit,
+        background.kenBurns,
+        kenBurnsMode,
+        progress,
+      );
       ctx.restore();
     }
   }
@@ -247,7 +319,18 @@ function drawSceneBackground(
       if (background.blur > 0) {
         ctx.filter = `blur(${background.blur}px)`;
       }
-      drawMediaCover(ctx, video, video.videoWidth || 1080, video.videoHeight || 1920, width, height, background.fit, scaleFactor);
+      drawMediaCover(
+        ctx,
+        video,
+        video.videoWidth || 1080,
+        video.videoHeight || 1920,
+        width,
+        height,
+        background.fit,
+        background.kenBurns,
+        kenBurnsMode,
+        progress,
+      );
       ctx.restore();
     }
   }

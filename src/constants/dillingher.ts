@@ -4,7 +4,9 @@ import {
   type AudioAnalysisResult,
   type CutSegment,
 } from '../lib/audioAnalyzer';
-import type { ReelProject, ReelScene, TransitionType } from '../types/reel';
+import type { KenBurnsMode, ReelProject, ReelScene, TransitionType } from '../types/reel';
+
+const KEN_BURNS_CYCLE: KenBurnsMode[] = ['zoom-in', 'pan-left', 'zoom-out', 'pan-right'];
 
 export type DillingherDurationSec = 12 | 15 | 30 | 60;
 
@@ -213,6 +215,7 @@ export function buildDillingherReelProject(input: BuildDillingherReelInput): Ree
         overlayOpacity: hasPhoto ? (item.lyricLine || isOpening || isClosing ? 0.38 : 0.16) : 0.28,
         blur: 0,
         kenBurns: true,
+        kenBurnsMode: KEN_BURNS_CYCLE[idx % KEN_BURNS_CYCLE.length],
         fit: 'cover',
         showPattern: !hasPhoto,
       },
