@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import {
   AlertCircle,
   Clapperboard,
@@ -6,6 +14,7 @@ import {
   ExternalLink,
   ImagePlus,
   Loader2,
+  RefreshCw,
   Sparkles,
   StopCircle,
   Trash2,
@@ -16,13 +25,17 @@ import {
   AGNES_MOTION_PRESETS,
   AGNES_VIDEO_SIZES,
   generateVideoFromPhoto,
+  hostPhotoViaAgnesImage,
+  isDataImageUrl,
   isPublicHttpUrl,
+  isUrlRequiredRejection,
   type AgnesAspectRatio,
   type AgnesVideoMode,
   type AgnesVideoModel,
   type AgnesVideoSize,
   type GeneratedVideoResult,
 } from '../lib/agnesVideo';
+import { formatFileSize } from '../lib/imagePrepare';
 import { uploadPhotoForAgnes } from '../lib/mediaStorage';
 
 interface AgnesPhotoToVideoProps {
@@ -30,7 +43,10 @@ interface AgnesPhotoToVideoProps {
   userId: string | null;
   compact?: boolean;
   defaultAspectRatio?: AgnesAspectRatio;
-  onUseVideo: (videoUrl: string, meta: { prompt: string; aspectRatio: AgnesAspectRatio; seconds: number }) => void;
+  onUseVideo: (
+    videoUrl: string,
+    meta: { prompt: string; aspectRatio: AgnesAspectRatio; seconds: number },
+  ) => void;
   onUsePhotoLocally?: (photoUrl: string, photoName: string) => void;
   onRequestApiKey?: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
@@ -48,7 +64,9 @@ export function AgnesPhotoToVideo({
 }: AgnesPhotoToVideoProps) {
   const [firstFrameUrl, setFirstFrameUrl] = useState('');
   const [firstFrameName, setFirstFrameName] = useState('');
+  const [firstFrameMeta, setFirstFrameMeta] = useState('');
   const [firstFrameIsLocal, setFirstFrameIsLocal] = useState(false);
+
   const [lastFrameUrl, setLastFrameUrl] = useState('');
   const [lastFrameName, setLastFrameName] = useState('');
   const [showLastFrame, setShowLastFrame] = useState(false);
@@ -66,7 +84,9 @@ export function AgnesPhotoToVideo({
 
   const [uploadingSlot, setUploadingSlot] = useState<'first' | 'last' | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [highlightDropzone, setHighlightDropzone] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [canOfferRehost, setCanOfferRehost] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -82,7 +102,6 @@ export function AgnesPhotoToVideo({
     };
   }, []);
 
-  // Sync preferred model when user saves Agnes config
   useEffect(() => {
     if (agnesConfig?.videoModel === 'agnes-video-2.5-flash') {
       setModel('agnes-video-2.5-flash');
@@ -96,25 +115,31 @@ export function AgnesPhotoToVideo({
 
   const processPhotoFile = async (file: File, slot: 'first' | 'last') => {
     setErrorMsg(null);
+    setCanOfferRehost(false);
+    setHighlightDropzone(false);
     setUploadingSlot(slot);
     try {
       const uploaded = await uploadPhotoForAgnes(file, userId);
+      const dims =
+        uploaded.width && uploaded.height ? `${uploaded.width}×${uploaded.height} · ` : '';
+      const metaLabel = `${dims}${formatFileSize(uploaded.approxBytes)}`;
+
       if (slot === 'first') {
         setFirstFrameUrl(uploaded.url);
         setFirstFrameName(uploaded.name);
+        setFirstFrameMeta(metaLabel);
         setFirstFrameIsLocal(!uploaded.isPublicUrl);
       } else {
         setLastFrameUrl(uploaded.url);
         setLastFrameName(uploaded.name);
       }
-      if (!uploaded.isPublicUrl) {
-        onNotify(
-          'info',
-          'Foto cargada localmente. Agnes AI requiere URL pública HTTPS: inicia sesión en Supabase para subirla o pega una URL pública.',
-        );
-      } else {
-        onNotify('success', `Foto "${uploaded.name}" lista con URL pública temporal.`);
-      }
+
+      onNotify(
+        'success',
+        uploaded.isPublicUrl
+          ? `Foto "${uploaded.name}" subida con enlace público HTTPS.`
+          : `Foto "${uploaded.name}" lista y optimizada (${metaLabel}).`,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo cargar la foto.';
       setErrorMsg(msg);
@@ -141,9 +166,19 @@ export function AgnesPhotoToVideo({
     }
   };
 
-  const handleGenerate = async (e: FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
+  const handlePaste = (e: ClipboardEvent<HTMLElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imgItem = items.find((item) => item.type.startsWith('image/'));
+    const file = imgItem?.getAsFile();
+    if (file) {
+      e.preventDefault();
+      void processPhotoFile(file, 'first');
+    }
+  };
+
+  const runGeneration = async (overrideFirstUrl?: string, overrideLastUrl?: string) => {
+    const frameUrl = (overrideFirstUrl ?? firstFrameUrl).trim();
+    const endUrl = (overrideLastUrl ?? (showLastFrame ? lastFrameUrl : '')).trim();
 
     if (!agnesConfig?.apiKey) {
       setErrorMsg('Primero configura y guarda tu API key de Agnes AI arriba.');
@@ -151,15 +186,9 @@ export function AgnesPhotoToVideo({
       return;
     }
 
-    if (!firstFrameUrl.trim()) {
-      setErrorMsg('Sube una foto o pega la URL pública HTTPS de la imagen inicial.');
-      return;
-    }
-
-    if (firstFrameIsLocal && !isPublicHttpUrl(firstFrameUrl)) {
-      setErrorMsg(
-        'Agnes Video 2.5 exige una URL pública accesible (HTTPS) para la foto. Pega una URL pública https://… o inicia sesión en Supabase para subir fotos desde tu equipo.',
-      );
+    if (!frameUrl) {
+      setHighlightDropzone(true);
+      setErrorMsg('Elige o arrastra una foto arriba, pégala con Ctrl+V, o introduce una URL HTTPS.');
       return;
     }
 
@@ -168,6 +197,8 @@ export function AgnesPhotoToVideo({
       return;
     }
 
+    setErrorMsg(null);
+    setCanOfferRehost(false);
     setResult(null);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -182,8 +213,8 @@ export function AgnesPhotoToVideo({
           model,
           mode,
           prompt,
-          firstFrameUrl: firstFrameUrl.trim(),
-          lastFrameUrl: showLastFrame && lastFrameUrl.trim() ? lastFrameUrl.trim() : undefined,
+          firstFrameUrl: frameUrl,
+          lastFrameUrl: endUrl || undefined,
           seconds,
           size: effectiveSize,
           aspectRatio,
@@ -208,6 +239,9 @@ export function AgnesPhotoToVideo({
             ? err.message
             : 'No se pudo generar el video desde la foto.';
         setErrorMsg(msg);
+        if (isDataImageUrl(frameUrl) && isUrlRequiredRejection(msg)) {
+          setCanOfferRehost(true);
+        }
         onNotify('error', msg);
       }
     } finally {
@@ -215,10 +249,49 @@ export function AgnesPhotoToVideo({
     }
   };
 
+  const handleGenerate = (e: FormEvent) => {
+    e.preventDefault();
+    void runGeneration();
+  };
+
+  const handleRehostViaAgnesAndRetry = async () => {
+    if (!agnesConfig?.apiKey || !isDataImageUrl(firstFrameUrl)) return;
+    setErrorMsg(null);
+    setCanOfferRehost(false);
+    setGenerating(true);
+    setProgress(8);
+    setStatusMessage('Publicando enlace HTTPS temporal vía Agnes Image…');
+
+    try {
+      const hostedFirst = await hostPhotoViaAgnesImage(agnesConfig, firstFrameUrl);
+      setFirstFrameUrl(hostedFirst);
+      setFirstFrameIsLocal(false);
+      setFirstFrameMeta('URL HTTPS vía Agnes Image');
+
+      let hostedLast: string | undefined;
+      if (showLastFrame && isDataImageUrl(lastFrameUrl)) {
+        hostedLast = await hostPhotoViaAgnesImage(agnesConfig, lastFrameUrl);
+        setLastFrameUrl(hostedLast);
+      }
+
+      setGenerating(false);
+      await runGeneration(hostedFirst, hostedLast);
+    } catch (err) {
+      setGenerating(false);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo generar el enlace HTTPS con Agnes Image.';
+      setErrorMsg(msg);
+      onNotify('error', msg);
+    }
+  };
+
   return (
     <section
       id={compact ? undefined : 'photo-to-video-section'}
       aria-labelledby={compact ? 'p2v-compact-title' : 'p2v-home-title'}
+      onPaste={handlePaste}
       className={
         compact
           ? 'space-y-3 rounded-xl border border-fuchsia-500/25 bg-zinc-900/60 p-3'
@@ -243,7 +316,7 @@ export function AgnesPhotoToVideo({
             </h2>
             {!compact && (
               <p className="text-xs text-zinc-400">
-                Sube una foto o pega su URL HTTPS pública y conviértela en un clip animado (4s–12s) con Agnes Video 2.5.
+                Sube una foto desde tu equipo, pégala con Ctrl+V o pega un enlace HTTPS y conviértela en video (4s–12s) con Agnes Video 2.5.
               </p>
             )}
           </div>
@@ -256,7 +329,10 @@ export function AgnesPhotoToVideo({
         )}
       </div>
 
-      <form onSubmit={handleGenerate} className={compact ? 'space-y-3' : 'mt-5 grid gap-5 lg:grid-cols-[1.15fr_0.85fr]'}>
+      <form
+        onSubmit={handleGenerate}
+        className={compact ? 'space-y-3' : 'mt-5 grid gap-5 lg:grid-cols-[1.15fr_0.85fr]'}
+      >
         {/* Inputs column */}
         <div className="space-y-3.5">
           {/* First Frame upload + URL */}
@@ -274,7 +350,10 @@ export function AgnesPhotoToVideo({
                   onClick={() => {
                     setFirstFrameUrl('');
                     setFirstFrameName('');
+                    setFirstFrameMeta('');
                     setFirstFrameIsLocal(false);
+                    setCanOfferRehost(false);
+                    setErrorMsg(null);
                   }}
                   className="inline-flex items-center gap-1 text-[10px] font-medium text-zinc-400 hover:text-rose-300"
                 >
@@ -284,6 +363,15 @@ export function AgnesPhotoToVideo({
               )}
             </div>
 
+            <input
+              ref={firstFileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => handleFileChange(e, 'first')}
+              className="sr-only"
+              aria-label="Subir archivo de foto inicial"
+            />
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -291,50 +379,58 @@ export function AgnesPhotoToVideo({
               }}
               onDragLeave={() => setDragOver(false)}
               onDrop={handleDrop}
-              className={`relative flex items-center gap-3 rounded-xl border border-dashed p-3 transition ${
-                dragOver
-                  ? 'border-fuchsia-400 bg-fuchsia-500/10'
-                  : 'border-zinc-700 bg-zinc-950/60 hover:border-zinc-600'
+              onClick={() => firstFileRef.current?.click()}
+              role="button"
+              tabIndex={0}
+              aria-label="Seleccionar o arrastrar foto inicial"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  firstFileRef.current?.click();
+                }
+              }}
+              className={`relative flex cursor-pointer items-center gap-3.5 rounded-xl border-2 border-dashed p-3.5 transition ${
+                dragOver || highlightDropzone
+                  ? 'border-fuchsia-400 bg-fuchsia-500/10 ring-2 ring-fuchsia-500/30'
+                  : firstFrameUrl
+                    ? 'border-emerald-500/40 bg-emerald-950/15 hover:border-emerald-400/60'
+                    : 'border-zinc-700 bg-zinc-950/60 hover:border-fuchsia-500/60 hover:bg-zinc-900/70'
               }`}
             >
-              <input
-                ref={firstFileRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif"
-                onChange={(e) => handleFileChange(e, 'first')}
-                className="hidden"
-              />
               {firstFrameUrl ? (
                 <img
                   src={firstFrameUrl}
                   alt={firstFrameName || 'Foto inicial seleccionada'}
-                  className="h-16 w-16 shrink-0 rounded-lg border border-zinc-700 object-cover"
+                  className="h-18 w-18 shrink-0 rounded-lg border border-zinc-700 object-cover"
                 />
               ) : (
-                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-zinc-500">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-fuchsia-500/10 text-fuchsia-300">
                   {uploadingSlot === 'first' ? (
-                    <Loader2 className="h-5 w-5 animate-spin text-fuchsia-400" />
+                    <Loader2 className="h-6 w-6 animate-spin" />
                   ) : (
-                    <ImagePlus className="h-5 w-5" />
+                    <ImagePlus className="h-6 w-6" />
                   )}
                 </div>
               )}
 
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <button
-                  type="button"
-                  disabled={uploadingSlot !== null}
-                  onClick={() => firstFileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-700 disabled:opacity-50"
-                >
-                  <ImagePlus className="h-3.5 w-3.5 text-fuchsia-300" />
-                  {firstFrameUrl ? 'Cambiar foto' : 'Subir foto'}
-                </button>
-                <p className="truncate text-[10px] text-zinc-500">
-                  {firstFrameName
-                    ? `${firstFrameName}${firstFrameIsLocal ? ' (local)' : ' (URL pública)'}`
-                    : 'Arrastra JPG, PNG o WebP (máx. 15 MB) o pega la URL abajo.'}
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-xs font-bold text-white">
+                  {uploadingSlot === 'first'
+                    ? 'Optimizando foto…'
+                    : firstFrameUrl
+                      ? 'Foto lista · Haz clic para cambiar'
+                      : 'Haz clic o arrastra tu foto aquí'}
                 </p>
+                <p className="truncate text-[11px] text-zinc-400">
+                  {firstFrameName
+                    ? `${firstFrameName}${firstFrameMeta ? ` · ${firstFrameMeta}` : ''}`
+                    : 'JPG, PNG, WebP · También puedes pegar con Ctrl+V'}
+                </p>
+                {firstFrameIsLocal && (
+                  <p className="text-[10px] font-medium text-emerald-300">
+                    ✓ Optimizada y lista para enviar directo a Agnes AI
+                  </p>
+                )}
               </div>
             </div>
 
@@ -345,31 +441,26 @@ export function AgnesPhotoToVideo({
               onChange={(e) => {
                 setFirstFrameUrl(e.target.value);
                 setFirstFrameName('');
+                setFirstFrameMeta(isPublicHttpUrl(e.target.value) ? 'URL pública' : '');
                 setFirstFrameIsLocal(false);
+                setHighlightDropzone(false);
+                setCanOfferRehost(false);
                 setErrorMsg(null);
               }}
               placeholder="O pega URL pública HTTPS: https://ejemplo.com/mi-foto.jpg"
               className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-fuchsia-500"
             />
 
-            {firstFrameIsLocal && (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] leading-snug text-amber-200">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <div>
-                  Agnes AI necesita una URL pública (HTTPS) para descargar la foto.{' '}
-                  {userId
-                    ? 'Ocurrió un error al subirla a Supabase.'
-                    : 'Inicia sesión en Supabase para subirla automáticamente o pega un enlace HTTPS público.'}
-                  {onUsePhotoLocally && (
-                    <button
-                      type="button"
-                      onClick={() => onUsePhotoLocally(firstFrameUrl, firstFrameName || 'Foto')}
-                      className="ml-1 font-semibold underline hover:text-white"
-                    >
-                      Usar foto con zoom local (sin IA)
-                    </button>
-                  )}
-                </div>
+            {firstFrameIsLocal && onUsePhotoLocally && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-400">
+                <span>¿Prefieres animarla al instante sin gastar créditos?</span>
+                <button
+                  type="button"
+                  onClick={() => onUsePhotoLocally(firstFrameUrl, firstFrameName || 'Foto')}
+                  className="font-semibold text-violet-300 underline hover:text-white"
+                >
+                  Usar foto con zoom local (sin IA)
+                </button>
               </div>
             )}
           </div>
@@ -543,12 +634,25 @@ export function AgnesPhotoToVideo({
           </div>
 
           {errorMsg && (
-            <p
+            <div
               role="alert"
-              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs leading-snug text-rose-200"
+              className="space-y-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs leading-snug text-rose-200"
             >
-              {errorMsg}
-            </p>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+              {canOfferRehost && (
+                <button
+                  type="button"
+                  onClick={() => void handleRehostViaAgnesAndRetry()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-fuchsia-600 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-fuchsia-500"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Publicar enlace HTTPS vía Agnes Image y reintentar
+                </button>
+              )}
+            </div>
           )}
 
           <div className="flex flex-wrap gap-2">
@@ -600,9 +704,7 @@ export function AgnesPhotoToVideo({
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      onUseVideo(result.videoUrl, { prompt, aspectRatio, seconds })
-                    }
+                    onClick={() => onUseVideo(result.videoUrl, { prompt, aspectRatio, seconds })}
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white py-2 text-xs font-bold text-zinc-950 transition hover:bg-zinc-200"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
@@ -630,7 +732,9 @@ export function AgnesPhotoToVideo({
                     style={{ width: `${Math.round(progress)}%` }}
                   />
                 </div>
-                <p className="mt-1.5 text-[10px] tabular-nums text-zinc-400">{Math.round(progress)}%</p>
+                <p className="mt-1.5 text-[10px] tabular-nums text-zinc-400">
+                  {Math.round(progress)}%
+                </p>
               </div>
             ) : (
               <div className="flex h-52 flex-col items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 px-4 text-center">
@@ -649,7 +753,7 @@ export function AgnesPhotoToVideo({
 
           {!compact && (
             <p className="mt-3 text-[10px] leading-relaxed text-zinc-500">
-              Las peticiones pasan por <code className="text-zinc-400">/api/agnes/videos</code> (proxy serverless para evitar CORS). En despliegues públicos puedes definir <code className="text-zinc-400">AGNES_API_KEY</code> en las variables de entorno de Vercel.
+              Las fotos subidas desde tu dispositivo se comprimen automáticamente en el navegador. Si Agnes exige un enlace HTTPS público, podrás convertirla en 1 clic vía Agnes Image.
             </p>
           )}
         </div>

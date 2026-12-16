@@ -15,16 +15,43 @@ function readHeader(req: IncomingMessage, name: string): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+class HttpError extends Error {
+  statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+const MAX_BODY_BYTES = 4.2 * 1024 * 1024;
+
 function readRequestBody(req: IncomingMessage): Promise<string> {
+  const maybePreparsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (maybePreparsed !== undefined && maybePreparsed !== null) {
+    const raw =
+      typeof maybePreparsed === 'string'
+        ? maybePreparsed
+        : Buffer.isBuffer(maybePreparsed)
+          ? maybePreparsed.toString('utf8')
+          : JSON.stringify(maybePreparsed);
+    if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
+      return Promise.reject(
+        new HttpError(413, 'Imagen demasiado pesada para el proxy serverless (máx. 4 MB).'),
+      );
+    }
+    return Promise.resolve(raw);
+  }
+
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
-    const maxBytes = 12 * 1024 * 1024;
 
     req.on('data', (chunk: Buffer) => {
       total += chunk.length;
-      if (total > maxBytes) {
-        reject(new Error('Payload demasiado grande (máx. 12 MB).'));
+      if (total > MAX_BODY_BYTES) {
+        reject(
+          new HttpError(413, 'Imagen demasiado pesada para el proxy serverless (máx. 4 MB).'),
+        );
         req.destroy();
         return;
       }
@@ -53,7 +80,48 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   try {
     if (req.method === 'POST') {
+      const action = parsedUrl.searchParams.get('action');
       const rawBody = await readRequestBody(req);
+
+      if (action === 'host-image') {
+        let parsed: { dataUrl?: string };
+        try {
+          parsed = JSON.parse(rawBody) as { dataUrl?: string };
+        } catch {
+          sendJson(res, 400, { error: { message: 'Cuerpo JSON inválido.' } });
+          return;
+        }
+        const dataUrl = typeof parsed?.dataUrl === 'string' ? parsed.dataUrl.trim() : '';
+        if (!dataUrl.startsWith('data:image/')) {
+          sendJson(res, 400, { error: { message: 'Se requiere una imagen Data URI válida.' } });
+          return;
+        }
+        const imgPayload = JSON.stringify({
+          model: 'agnes-image-2.1-flash',
+          prompt:
+            'Reproduce the exact input image unchanged. Preserve every face, object, text, color, lighting, framing and background identically.',
+          size: '1K',
+          extra_body: {
+            image: [dataUrl],
+            response_format: 'url',
+          },
+        });
+        const upstream = await fetch(`${AGNES_ORIGIN}/v1/images/generations`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: imgPayload,
+        });
+        const text = await upstream.text();
+        res.statusCode = upstream.status;
+        res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(text);
+        return;
+      }
+
       const upstream = await fetch(`${AGNES_ORIGIN}/v1/videos`, {
         method: 'POST',
         headers: {
@@ -104,6 +172,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.setHeader('Allow', 'GET, POST');
     sendJson(res, 405, { error: { message: 'Método no permitido.' } });
   } catch (err) {
+    if (err instanceof HttpError) {
+      sendJson(res, err.statusCode, { error: { message: err.message } });
+      return;
+    }
     sendJson(res, 502, {
       error: {
         message:

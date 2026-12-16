@@ -108,6 +108,95 @@ export function isPublicHttpUrl(rawUrl: string): boolean {
   }
 }
 
+export function isDataImageUrl(rawUrl: string): boolean {
+  return /^data:image\/[a-z0-9.+-]+;base64,/i.test(rawUrl.trim());
+}
+
+export function isUrlRequiredRejection(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('url') ||
+    lower.includes('first_frame') ||
+    lower.includes('last_frame') ||
+    lower.includes('invalid reference media') ||
+    lower.includes('download') ||
+    lower.includes('unreachable') ||
+    lower.includes('base64') ||
+    lower.includes('data:')
+  );
+}
+
+/**
+ * Optional fallback: sends a compressed Data URI image through Agnes Image 2.1 Flash
+ * (free tier per Agnes docs) to obtain a publicly reachable HTTPS URL on Google Storage
+ * when Agnes Video 2.5 rejects inline data URIs.
+ */
+export async function hostPhotoViaAgnesImage(
+  config: AgnesConfig,
+  dataUrl: string,
+  options: { signal?: AbortSignal; useProxy?: boolean } = {},
+): Promise<string> {
+  if (!isDataImageUrl(dataUrl)) {
+    throw new Error('Se requiere una foto local válida en formato Data URI.');
+  }
+
+  const useProxy = options.useProxy ?? isAllowlistedAgnesUrl(config.baseUrl);
+  const response = await fetch(
+    useProxy
+      ? '/api/agnes/videos?action=host-image'
+      : `${normalizeBaseUrl(config.baseUrl)}/images/generations`,
+    {
+      method: 'POST',
+      headers: useProxy
+        ? {
+            'Content-Type': 'application/json',
+            'x-agnes-api-key': config.apiKey,
+          }
+        : {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${config.apiKey}`,
+          },
+      body: JSON.stringify(
+        useProxy
+          ? { dataUrl }
+          : {
+              model: 'agnes-image-2.1-flash',
+              prompt:
+                'Reproduce the exact input image unchanged. Preserve every face, object, text, color, lighting, framing and background identically.',
+              size: '1K',
+              extra_body: {
+                image: [dataUrl],
+                response_format: 'url',
+              },
+            },
+      ),
+      signal: options.signal,
+    },
+  );
+
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      extractErrorMessage(
+        data,
+        `No se pudo alojar la foto en Agnes Image (HTTP ${response.status}).`,
+      ),
+    );
+  }
+
+  const url = (data as { data?: Array<{ url?: string | null }> } | null)?.data?.[0]?.url;
+  if (!url || !isPublicHttpUrl(url)) {
+    throw new Error('Agnes Image no devolvió una URL HTTPS pública válida.');
+  }
+  return url;
+}
+
 export function getAgnesOrigin(baseUrl: string): string {
   const parsed = new URL(normalizeBaseUrl(baseUrl));
   return parsed.origin;

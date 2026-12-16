@@ -1,5 +1,6 @@
 import { MAX_UPLOAD_BYTES } from '../constants/presets';
 import { createId } from '../constants/templates';
+import { prepareImageForAgnes } from './imagePrepare';
 import { supabase } from './supabase';
 
 export interface UploadedMediaResult {
@@ -91,12 +92,19 @@ export async function uploadMediaFile(
 /**
  * Prepares an image for Agnes Video 2.5 API:
  * - When signed in with Supabase, uploads to `reel-media` bucket and returns a public 1-hour signed HTTPS URL.
- * - Otherwise returns a local preview Data URL (and flags `isPublicUrl: false` so UI can warn honestly).
+ * - Otherwise optimizes/compresses the photo client-side as a compact JPEG Data URL (<1 MB typical).
  */
 export async function uploadPhotoForAgnes(
   file: File,
   userId: string | null,
-): Promise<{ url: string; name: string; isPublicUrl: boolean }> {
+): Promise<{
+  url: string;
+  name: string;
+  isPublicUrl: boolean;
+  width: number | null;
+  height: number | null;
+  approxBytes: number;
+}> {
   const kind = detectMediaKind(file);
   if (kind !== 'image') {
     throw new Error('Selecciona una imagen válida (JPG, PNG, WebP o GIF).');
@@ -121,9 +129,23 @@ export async function uploadPhotoForAgnes(
     if (signErr || !data?.signedUrl) {
       throw new Error('Foto subida, pero no se pudo crear la URL pública temporal.');
     }
-    return { url: data.signedUrl, name: file.name, isPublicUrl: true };
+    return {
+      url: data.signedUrl,
+      name: file.name,
+      isPublicUrl: true,
+      width: null,
+      height: null,
+      approxBytes: file.size,
+    };
   }
 
-  const dataUrl = await readAsDataUrl(file);
-  return { url: dataUrl, name: file.name, isPublicUrl: false };
+  const prepared = await prepareImageForAgnes(file);
+  return {
+    url: prepared.dataUrl,
+    name: file.name,
+    isPublicUrl: false,
+    width: prepared.width,
+    height: prepared.height,
+    approxBytes: prepared.approxBytes,
+  };
 }

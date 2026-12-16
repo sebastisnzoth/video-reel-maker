@@ -4,7 +4,10 @@ import {
   buildAgnesVideoPayload,
   generateVideoFromPhoto,
   getAgnesPollUrl,
+  hostPhotoViaAgnesImage,
   isAllowlistedAgnesUrl,
+  isDataImageUrl,
+  isUrlRequiredRejection,
 } from '../lib/agnesVideo';
 
 const mockConfig: AgnesConfig = {
@@ -193,5 +196,31 @@ describe('agnesVideo (Image-to-Video)', () => {
         { pollIntervalMs: 1 },
       ),
     ).rejects.toThrow('Invalid reference media');
+  });
+
+  it('detects data URIs, URL-only rejections and hosts image via Agnes Image proxy', async () => {
+    expect(isDataImageUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
+    expect(isDataImageUrl('https://example.com/a.jpg')).toBe(false);
+    expect(isUrlRequiredRejection('first_frame must be a valid HTTP URL')).toBe(true);
+    expect(isUrlRequiredRejection('Insufficient balance')).toBe(false);
+
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [{ url: 'https://storage.googleapis.com/agnes-aigc/hosted.png' }],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const hosted = await hostPhotoViaAgnesImage(mockConfig, 'data:image/jpeg;base64,/9j/4AAQ');
+    expect(hosted).toBe('https://storage.googleapis.com/agnes-aigc/hosted.png');
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/agnes/videos?action=host-image',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ 'x-agnes-api-key': mockConfig.apiKey }),
+      }),
+    );
   });
 });

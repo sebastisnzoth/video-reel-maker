@@ -87,6 +87,97 @@ describe('ReelForge Studio App integration', () => {
     vi.unstubAllGlobals();
   });
 
+  it('uploads a local photo, sends it directly, and offers 1-click Agnes Image rehost retry on URL rejection', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          error: { message: 'first_frame must be a valid HTTP URL' },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [{ url: 'https://storage.googleapis.com/agnes-aigc/rehosted.png' }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          video_id: 'video_retry_1',
+          model: 'agnes-video-2.5',
+          status: 'queued',
+          progress: 0,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: 'completed',
+          progress: 100,
+          seconds: '5',
+          size: '720P',
+          url: 'https://cdn.example.com/retried-reel.mp4',
+        }),
+      });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Save Agnes API key
+    const keyInput = await screen.findByLabelText(/API Key de Agnes AI/i);
+    await user.type(keyInput, 'agnes_local_test_5678');
+    await user.click(screen.getByRole('button', { name: /^Guardar$/i }));
+    expect(await screen.findByText(/Configurada/i)).toBeInTheDocument();
+
+    // Empty submit highlights dropzone with helpful guidance
+    await user.click(screen.getByRole('button', { name: /Generar video desde foto/i }));
+    expect(
+      await screen.findByText(/Elige o arrastra una foto arriba, pégala con Ctrl\+V/i),
+    ).toBeInTheDocument();
+
+    // Clicking the dropzone button triggers the file input without recursion
+    const fileInput = screen.getByLabelText(/Subir archivo de foto inicial/i) as HTMLInputElement;
+    const clickSpy = vi.spyOn(fileInput, 'click');
+    await user.click(screen.getByRole('button', { name: /Seleccionar o arrastrar foto inicial/i }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    // Upload a local image file
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], 'selfie.jpg', {
+      type: 'image/jpeg',
+    });
+    await user.upload(fileInput, file);
+    expect(
+      await screen.findByText(/Optimizada y lista para enviar directo a Agnes AI/i, undefined, {
+        timeout: 4500,
+      }),
+    ).toBeInTheDocument();
+
+    // Generate sends the Data URI directly; Agnes responds 400 demanding HTTP URL
+    await user.click(screen.getByRole('button', { name: /Generar video desde foto/i }));
+    const rehostBtn = await screen.findByRole('button', {
+      name: /Publicar enlace HTTPS vía Agnes Image y reintentar/i,
+    });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/agnes/videos');
+
+    // Click 1-click rehost & retry -> calls host-image, then retries POST /v1/videos and polls
+    await user.click(rehostBtn);
+    expect(
+      await screen.findByRole('button', { name: /Abrir como Reel/i }, { timeout: 6000 }),
+    ).toBeInTheDocument();
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/agnes/videos?action=host-image');
+    const retryBody = JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body));
+    expect(retryBody.first_frame).toBe('https://storage.googleapis.com/agnes-aigc/rehosted.png');
+
+    vi.unstubAllGlobals();
+  }, 15000);
+
   it('creates a new reel, edits scene headline, adds scene, undoes and opens export modal', async () => {
     const user = userEvent.setup();
     render(<App />);
