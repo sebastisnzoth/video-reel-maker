@@ -18,6 +18,7 @@ import type { ReelProject, ReelTemplate } from '../types/reel';
 import { AgnesApiCard } from './AgnesApiCard';
 import { AgnesPhotoToVideo } from './AgnesPhotoToVideo';
 import { BrandLogo } from './BrandLogo';
+import { DillingherStudio } from './DillingherStudio';
 import { ReelThumbnail } from './ReelThumbnail';
 
 interface DashboardProps {
@@ -31,6 +32,7 @@ interface DashboardProps {
   onOpenProject: (project: ReelProject) => void;
   onCreateBlank: () => void;
   onCreateFromTemplate: (template: ReelTemplate) => void;
+  onCreateCustomProject: (project: ReelProject, openExport?: boolean) => void;
   onCreateFromVideo: (
     videoUrl: string,
     meta: { prompt: string; aspectRatio: AgnesAspectRatio; seconds: number },
@@ -54,6 +56,7 @@ export function Dashboard({
   onOpenProject,
   onCreateBlank,
   onCreateFromTemplate,
+  onCreateCustomProject,
   onCreateFromVideo,
   onCreateFromPhoto,
   onDuplicateProject,
@@ -217,6 +220,13 @@ export function Dashboard({
             </div>
           </div>
         </section>
+
+        {/* DILLINGHER Music Reel Studio directly on Home */}
+        <DillingherStudio
+          userId={userId}
+          onCreateProject={onCreateCustomProject}
+          onNotify={onNotify}
+        />
 
         {/* Agnes AI API configuration directly on Home */}
         <AgnesApiCard onConfigChange={handleAgnesChange} onNotify={onNotify} />

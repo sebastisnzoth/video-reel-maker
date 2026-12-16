@@ -8,6 +8,10 @@ export interface ExportVideoOptions {
   project: ReelProject;
   quality: '720p' | '1080p';
   includeAudio: boolean;
+  /** When false, exports a clean visual version without headlines/lyrics/CTAs. */
+  includeSubtitles?: boolean;
+  /** Prefer native MP4 H.264 when the browser MediaRecorder supports it. */
+  preferMp4?: boolean;
   onProgress?: (ratio: number, label: string) => void;
   signal?: AbortSignal;
 }
@@ -15,26 +19,75 @@ export interface ExportVideoOptions {
 export interface ExportVideoResult {
   blob: Blob;
   mimeType: string;
+  extension: 'mp4' | 'webm';
+  isNativeMp4: boolean;
   durationMs: number;
   width: number;
   height: number;
 }
 
-function pickSupportedMimeType(): string {
-  if (typeof MediaRecorder === 'undefined') return '';
-  const candidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
-  for (const mime of candidates) {
-    if (MediaRecorder.isTypeSupported(mime)) {
-      return mime;
+export interface SupportedVideoFormat {
+  mimeType: string;
+  extension: 'mp4' | 'webm';
+  isNativeMp4: boolean;
+  label: string;
+}
+
+const MP4_CANDIDATES = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1.4D401F,mp4a.40.2',
+  'video/mp4;codecs=avc1',
+  'video/mp4',
+];
+
+const WEBM_CANDIDATES = [
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm;codecs=vp9',
+  'video/webm;codecs=vp8',
+  'video/webm',
+];
+
+export function detectNativeMp4Support(): string | null {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return null;
+  }
+  for (const mime of MP4_CANDIDATES) {
+    if (MediaRecorder.isTypeSupported(mime)) return mime;
+  }
+  return null;
+}
+
+export function pickSupportedVideoFormat(preferMp4 = true): SupportedVideoFormat {
+  if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
+    if (preferMp4) {
+      const mp4Mime = detectNativeMp4Support();
+      if (mp4Mime) {
+        return {
+          mimeType: mp4Mime,
+          extension: 'mp4',
+          isNativeMp4: true,
+          label: 'MP4 H.264 nativo',
+        };
+      }
+    }
+    for (const mime of WEBM_CANDIDATES) {
+      if (MediaRecorder.isTypeSupported(mime)) {
+        return {
+          mimeType: mime,
+          extension: 'webm',
+          isNativeMp4: false,
+          label: 'WebM HD (VP9/VP8)',
+        };
+      }
     }
   }
-  return '';
+  return {
+    mimeType: 'video/webm',
+    extension: 'webm',
+    isNativeMp4: false,
+    label: 'WebM HD',
+  };
 }
 
 export function isVideoExportSupported(): boolean {
@@ -46,8 +99,28 @@ export function isVideoExportSupported(): boolean {
   );
 }
 
+/**
+ * Generates an exact free/open-source ffmpeg command that converts a WebM file
+ * to Instagram/TikTok-ready MP4 H.264 without altering audio pitch/speed.
+ */
+export function buildFfmpegMp4Command(baseName: string, audioName?: string): string {
+  const safeBase = sanitizeFilename(baseName);
+  if (audioName) {
+    return `ffmpeg -i "${safeBase}.webm" -i "${audioName}" -map 0:v:0 -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 256k -shortest "${safeBase}.mp4"`;
+  }
+  return `ffmpeg -i "${safeBase}.webm" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 256k -movflags +faststart "${safeBase}.mp4"`;
+}
+
 export async function exportProjectToWebM(options: ExportVideoOptions): Promise<ExportVideoResult> {
-  const { project, quality, includeAudio, onProgress, signal } = options;
+  const {
+    project,
+    quality,
+    includeAudio,
+    includeSubtitles = true,
+    preferMp4 = true,
+    onProgress,
+    signal,
+  } = options;
 
   if (!isVideoExportSupported()) {
     throw new Error(
@@ -85,6 +158,7 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
   const videoStream = canvas.captureStream(fps);
   let audioCtx: AudioContext | null = null;
   let audioSource: AudioBufferSourceNode | null = null;
+  let audioOffsetSec = 0;
 
   const combinedStream = new MediaStream();
   videoStream.getVideoTracks().forEach((track) => combinedStream.addTrack(track));
@@ -97,7 +171,7 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         if (project.audio.customUrl) {
-          onProgress?.(0.07, 'Preparando pista de audio personalizada…');
+          onProgress?.(0.07, 'Preparando canción original sin modificaciones…');
           audioCtx = new AudioCtx();
           const resp = await fetch(project.audio.customUrl);
           const arr = await resp.arrayBuffer();
@@ -107,7 +181,11 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
           gain.gain.value = project.audio.volume;
           audioSource = audioCtx.createBufferSource();
           audioSource.buffer = decoded;
-          audioSource.loop = true;
+          // STRICT: keep original song pitch, speed, vocals & instruments untouched
+          audioSource.playbackRate.value = 1;
+          const requestedOffset = Math.max(0, (project.audio.trimStartMs ?? 0) / 1000);
+          audioOffsetSec = Math.min(Math.max(0, decoded.duration - 0.1), requestedOffset);
+          audioSource.loop = decoded.duration - audioOffsetSec < totalDurationMs / 1000;
           audioSource.connect(gain);
           gain.connect(dest);
           dest.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
@@ -144,9 +222,12 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
     }
   }
 
-  const mimeType = pickSupportedMimeType() || 'video/webm';
-  const bitsPerSecond = quality === '1080p' ? 5_500_000 : 2_800_000;
-  const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitsPerSecond });
+  const format = pickSupportedVideoFormat(preferMp4);
+  const bitsPerSecond = quality === '1080p' ? 5_800_000 : 2_800_000;
+  const recorder = new MediaRecorder(combinedStream, {
+    mimeType: format.mimeType,
+    videoBitsPerSecond: bitsPerSecond,
+  });
   const chunks: BlobPart[] = [];
 
   recorder.ondataavailable = (event) => {
@@ -156,7 +237,11 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
   };
 
   // Paint initial frame
-  renderReelFrame(ctx, project, 0, dimensions, cache, { isExport: true, showSafeZones: false });
+  renderReelFrame(ctx, project, 0, dimensions, cache, {
+    isExport: true,
+    showSafeZones: false,
+    includeSubtitles,
+  });
 
   return new Promise<ExportVideoResult>((resolve, reject) => {
     let rafId = 0;
@@ -200,11 +285,13 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
       settled = true;
       signal?.removeEventListener('abort', handleAbort);
       cleanup();
-      const blob = new Blob(chunks, { type: mimeType });
+      const blob = new Blob(chunks, { type: format.mimeType });
       onProgress?.(1, '¡Video listo para descargar!');
       resolve({
         blob,
-        mimeType,
+        mimeType: format.mimeType,
+        extension: format.extension,
+        isNativeMp4: format.isNativeMp4,
         durationMs: totalDurationMs,
         width: dimensions.width,
         height: dimensions.height,
@@ -214,7 +301,7 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
     recorder.start(150);
     if (audioSource && audioCtx) {
       try {
-        audioSource.start(audioCtx.currentTime);
+        audioSource.start(audioCtx.currentTime, audioOffsetSec);
       } catch {
         // ignore
       }
@@ -229,10 +316,15 @@ export async function exportProjectToWebM(options: ExportVideoOptions): Promise<
       renderReelFrame(ctx, project, currentMs, dimensions, cache, {
         isExport: true,
         showSafeZones: false,
+        includeSubtitles,
       });
 
       const pct = Math.max(0.1, Math.min(0.98, 0.1 + (currentMs / totalDurationMs) * 0.88));
-      onProgress?.(pct, `Renderizando ${(currentMs / 1000).toFixed(1)}s / ${(totalDurationMs / 1000).toFixed(1)}s`);
+      const modeTag = includeSubtitles ? 'con subtítulos' : 'versión limpia';
+      onProgress?.(
+        pct,
+        `Renderizando (${modeTag}) ${(currentMs / 1000).toFixed(1)}s / ${(totalDurationMs / 1000).toFixed(1)}s`,
+      );
 
       if (elapsed >= totalDurationMs) {
         if (recorder.state !== 'inactive') {

@@ -19,7 +19,14 @@ export type BackgroundKind = 'gradient' | 'solid' | 'image' | 'video';
 
 export type AudioPresetId = 'none' | 'lofi' | 'energetic' | 'ambient' | 'pop' | 'cinematic';
 
-export type ExportFormat = 'webm-720p' | 'webm-1080p' | 'srt' | 'vtt' | 'json';
+export type ExportFormat =
+  | 'mp4-1080p'
+  | 'webm-720p'
+  | 'webm-1080p'
+  | 'cover-png'
+  | 'srt'
+  | 'vtt'
+  | 'json';
 
 export const aspectRatioSchema = z.enum(['9:16', '1:1', '16:9']);
 export const transitionTypeSchema = z.enum(['none', 'fade', 'slide-left', 'slide-up', 'zoom']);
@@ -71,6 +78,7 @@ export const audioSettingsSchema = z.object({
   customUrl: z.string().optional(),
   customName: z.string().max(160).optional(),
   customStoragePath: z.string().max(300).optional(),
+  trimStartMs: z.number().min(0).optional(),
   volume: z.number().min(0).max(1).default(0.45),
   fadeOut: z.boolean().default(true),
   muted: z.boolean().default(false),

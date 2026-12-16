@@ -33,6 +33,7 @@ import { Timeline } from './Timeline';
 
 interface EditorStudioProps {
   initialProject: ReelProject;
+  initialOpenExport?: boolean;
   userId: string | null;
   userEmail: string | null;
   agnesConfig: AgnesConfig | null;
@@ -45,6 +46,7 @@ interface EditorStudioProps {
 
 export function EditorStudio({
   initialProject,
+  initialOpenExport = false,
   userId,
   userEmail,
   agnesConfig,
@@ -61,7 +63,7 @@ export function EditorStudio({
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [loop, setLoop] = useState(true);
-  const [exportOpen, setExportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(initialOpenExport);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'canvas' | 'left' | 'right'>('canvas');
 

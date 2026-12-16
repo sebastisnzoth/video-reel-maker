@@ -134,7 +134,7 @@ export class ReelAudioPlayer {
   private cachedPreset: { id: AudioPresetId; buffer: AudioBuffer } | null = null;
   private activeToken = 0;
 
-  async start(settings: AudioSettings, offsetMs = 0, durationMs = 16000): Promise<void> {
+  async start(settings: AudioSettings, offsetMs = 0, _durationMs = 16000): Promise<void> {
     this.stop();
     if (settings.muted || settings.volume <= 0) return;
 
@@ -142,10 +142,27 @@ export class ReelAudioPlayer {
 
     if (settings.customUrl) {
       const audio = new Audio(settings.customUrl);
+      // Keep original song strictly untouched: natural playbackRate = 1, seek to trimStartMs.
+      audio.playbackRate = 1;
       audio.loop = true;
       audio.volume = Math.max(0, Math.min(1, settings.volume));
-      if (offsetMs > 0) {
-        audio.currentTime = (offsetMs / 1000) % Math.max(1, durationMs / 1000);
+      const baseStartSec = Math.max(0, (settings.trimStartMs ?? 0) / 1000);
+      const targetStartSec = baseStartSec + Math.max(0, offsetMs / 1000);
+      audio.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            audio.currentTime = Math.min(Math.max(0, audio.duration - 0.1), targetStartSec);
+          }
+        },
+        { once: true },
+      );
+      if (targetStartSec > 0) {
+        try {
+          audio.currentTime = targetStartSec;
+        } catch {
+          // Will apply in loadedmetadata once duration is known
+        }
       }
       this.customAudio = audio;
       await audio.play().catch(() => {
